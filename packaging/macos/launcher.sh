@@ -53,6 +53,9 @@ export PATH="$RES/bin:$RES/ollama:/usr/bin:/bin:/usr/sbin:/sbin"
 # 1. Code: copy it out of the (read-only, signed) app when the version changes.
 if [ "$(cat "$CODE/VERSION" 2>/dev/null)" != "$VERSION" ] || [ ! -x "$CODE/.venv/bin/python" ]; then
   notify "Installation de Griot. La première fois, ça prend quelques minutes."
+  # An older Griot may still run (its window, its server on port 8000): stop it,
+  # or the new app would keep showing the old interface.
+  /usr/bin/pkill -f "$CODE/.venv/bin/python" 2>/dev/null && sleep 2
   mkdir -p "$CODE"
   /usr/bin/rsync -a --delete --exclude ".venv" "$RES/app/" "$CODE/" || fail "Copie des fichiers impossible."
   cd "$CODE" || fail "Dossier introuvable : $CODE"
