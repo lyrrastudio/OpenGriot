@@ -6,6 +6,7 @@ import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
+import { drawSun } from '../lib/griotSun';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 
 /**
@@ -63,7 +64,8 @@ type Settings = {
   sensitivity: number; // 1 (noisy room) .. 5 (quiet room)
   pauseMs: number; // silence that ends your sentence
   bargeIn: boolean; // talking while Ultron speaks interrupts it
-  orb: 'neural' | 'classic'; // neural = v3 particle orb (WebGL), classic = filament web
+  orb: 'soleil' | 'neural' | 'classic'; // soleil = Griot's gold sun, neural = particle orb (WebGL), classic = filament web
+  ambiance: 'jour' | 'nuit'; // light or dark page
 };
 
 const DEFAULTS: Settings = {
@@ -82,7 +84,8 @@ const DEFAULTS: Settings = {
   sensitivity: 3,
   pauseMs: 1600,
   bargeIn: true,
-  orb: 'neural',
+  orb: 'soleil',
+  ambiance: 'nuit',
 };
 
 const LOCAL_MODEL = 'qwen3.5:2b';
@@ -127,8 +130,9 @@ function loadSettings(): Settings {
     const saved = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
     // OpenGriot: move old saved settings onto Griot's amber look, French ears and voice once.
     if (saved.griot !== 1) Object.assign(saved, { griot: 1, engine: 'ultron', accent: 'griot', lang: 'fr-FR', callMe: '' });
+    if (saved.griotLook !== 2) Object.assign(saved, { griotLook: 2, orb: 'soleil', ambiance: 'nuit' });
     // An older build saved the humanoid as an orb style; it is a separate look now.
-    if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
+    if (!['soleil', 'neural', 'classic'].includes(saved.orb)) delete saved.orb;
     return { ...DEFAULTS, ...saved };
   } catch {
     return DEFAULTS;
@@ -1094,6 +1098,11 @@ export function UltronPage() {
       if (!g || !mesh) return;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, size, size);
+      if (settingsRef.current.orb === 'soleil') {
+        const ink = settingsRef.current.ambiance === 'nuit' ? '#f3e6cf' : '#5a4128';
+        drawSun(g, size, t, p, lvl, ACCENTS[settingsRef.current.accent].c, ink);
+        return;
+      }
       const c = size / 2;
       const col = ACCENTS[settingsRef.current.accent].c;
 
@@ -1142,7 +1151,7 @@ export function UltronPage() {
 
   return (
     <div
-      className={`jv jv-${phase} jv-look-${look} ${talk.length ? 'jv-chat' : 'jv-home'}`}
+      className={`jv jv-${phase} jv-look-${look} jv-${settings.ambiance} jv-orb-${settings.orb} ${talk.length ? 'jv-chat' : 'jv-home'}`}
       style={{ '--acc': accent } as React.CSSProperties}
     >
       {look === 'humanoid' && (
@@ -1332,6 +1341,14 @@ export function UltronPage() {
             </fieldset>
 
             <label>
+              Ambiance
+              <select value={settings.ambiance} onChange={(e) => update({ ambiance: e.target.value as Settings['ambiance'] })}>
+                <option value="jour">Jour (clair)</option>
+                <option value="nuit">Nuit (sombre)</option>
+              </select>
+            </label>
+
+            <label>
               Apparence
               <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
                 <option value="orb">Orbe</option>
@@ -1342,6 +1359,7 @@ export function UltronPage() {
             <label>
               Cœur
               <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
+                <option value="soleil">Soleil Griot (sphère dorée, anneaux et repères)</option>
                 <option value="neural">Orbe neuronal (nuage lumineux, réagit à chaque état)</option>
                 <option value="classic">Toile classique (plus léger, sans WebGL)</option>
               </select>
@@ -1650,6 +1668,23 @@ const CSS = `
 .jv-voice-rec{width:100%;color:var(--acc-ink);animation:jv-blink 1s infinite}
 .jv-voice-actions{display:flex;flex-wrap:wrap;gap:10px}
 .jv-voice-status{min-height:1.5em;color:var(--ink)!important}
+.jv-orb-soleil .jv-disc{inset:0;background:none;box-shadow:none;overflow:visible}
+.jv-orb-soleil .jv-canvas{inset:0;width:100%;height:100%}
+.jv-orb-soleil .jv-rings,.jv-orb-soleil .jv-halo{display:none}
+.jv-orb-soleil .jv-core{width:min(54vh,84vw,520px)}
+.jv-orb-soleil.jv-home .jv-hero{gap:6px}
+.jv-orb-soleil.jv-home .jv-core{margin:-3vh 0 -4vh}
+.jv-orb-soleil.jv-chat .jv-core{width:120px;margin:-14px 0}
+.jv-nuit{--bg:#0d0a07;--surface:#1a140d;--ink:#f6ecdc;--muted:#a8957c;--line:rgba(255,225,180,.1);
+  --acc-ink:var(--acc);--acc-soft:color-mix(in srgb,var(--acc) 14%,#1a140d);--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 28px rgba(0,0,0,.35)}
+.jv-nuit .jv-paper{background:
+    radial-gradient(55vmax 40vmax at 50% 32%,color-mix(in srgb,var(--acc) 16%,transparent),transparent 70%),
+    repeating-radial-gradient(circle at 50% 32%,transparent 0 46px,rgba(255,200,130,.025) 46px 47px)}
+.jv-nuit .jv-chip,.jv-nuit .jv-icon{background:rgba(26,20,13,.7)}
+.jv-nuit .jv-bar input::placeholder{color:#7d6c58}
+.jv-nuit .jv-send:disabled{color:#5c4d3c}
+.jv-nuit .jv-scrim{background:rgba(0,0,0,.45)}
+.jv-nuit .jv-idle .jv-dot,.jv-nuit.jv-idle .jv-dot{background:#6d5d4a}
 .jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
 .jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
 .jv-look-humanoid{background:#120b05;--ink:#fff3e0;--muted:#c9ab84;--surface:#21160c;--bg:#170f07;--line:rgba(255,220,170,.12);--acc-soft:color-mix(in srgb,var(--acc) 18%,#21160c);--acc-ink:var(--acc)}
