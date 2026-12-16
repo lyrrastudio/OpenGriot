@@ -62,6 +62,8 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find "$C/Resources" -type f -print0)
 find "$C/Resources" -name "._*" -delete
+# Links to the Intel-only libraries just removed now point nowhere; codesign refuses them.
+find "$C/Resources" -type l ! -exec test -e {} \; -print -delete
 "$C/Resources/ollama/ollama" --version  # must still run after thinning
 
 echo "== Icon"
