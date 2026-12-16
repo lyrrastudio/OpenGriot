@@ -406,6 +406,10 @@ def _modules() -> tuple[Any, ...]:
         from ultron.server import bugbounty
 
         modules.append(bugbounty)
+    from ultron.server import griot_mcp
+
+    if griot_mcp.CONFIG.exists():  # OpenGriot: the user's MCP connectors
+        modules.append(griot_mcp)
     return tuple(modules)
 
 
@@ -1522,6 +1526,31 @@ def ultron_voice_forget(request: Request) -> dict[str, Any]:
     from ultron import voice_id
 
     return {"forgot": voice_id.forget()}
+
+
+@ultron_router.get("/v1/ultron/mcp")
+def ultron_mcp(request: Request, refresh: bool = False) -> dict[str, Any]:
+    """OpenGriot: the MCP connectors, their config and whether each one works."""
+    _check(request)
+    from ultron.server import griot_mcp
+
+    return {
+        "config": griot_mcp.load_config(),
+        "servers": griot_mcp.status(force=refresh),
+    }
+
+
+@ultron_router.put("/v1/ultron/mcp")
+def ultron_mcp_save(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """OpenGriot: save the MCP connectors, then connect to them and report."""
+    _check(request, json_body=True)
+    from ultron.server import griot_mcp
+
+    try:
+        griot_mcp.save_config(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"config": griot_mcp.load_config(), "servers": griot_mcp.status(force=True)}
 
 
 @ultron_router.get("/v1/ultron/presence")

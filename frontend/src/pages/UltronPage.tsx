@@ -7,6 +7,7 @@ import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
 import { drawSun } from '../lib/griotSun';
+import { GriotMcp } from '../components/GriotMcp';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 
 /**
@@ -269,6 +270,7 @@ export function UltronPage() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [showSettings, setShowSettings] = useState(false);
+  const [showMcp, setShowMcp] = useState(false);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
   const [tour, setTour] = useState<number | null>(() => (localStorage.getItem('ultron.toured') ? null : 0));
   const tourRef = useRef(tour);
@@ -1337,6 +1339,7 @@ export function UltronPage() {
         </div>
       )}
 
+      {showMcp && <GriotMcp onClose={() => setShowMcp(false)} />}
       {tour !== null && <UltronTour key={tour} start={tour} onClose={closeTour} />}
       {showSettings && (
         <div className="jv-scrim" onClick={() => setShowSettings(false)}>
@@ -1496,6 +1499,13 @@ export function UltronPage() {
             </label>
 
             <fieldset>
+              <legend>Connecteurs (MCP)</legend>
+              <button className="jv-reset" onClick={() => (setShowSettings(false), setShowMcp(true))}>
+                Gérer les connecteurs
+              </button>
+            </fieldset>
+
+            <fieldset>
               <legend>Ta voix</legend>
               <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(VOICE))}>
                 Enregistrer ma voix
@@ -1651,7 +1661,7 @@ const CSS = `
 .jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:7px;margin:0;padding:0;border:0;font-size:13px;font-weight:500;color:var(--muted)}
 .jv-drawer legend{margin-bottom:8px}
 .jv-drawer output{float:right;color:var(--ink)}
-.jv-drawer select,.jv-drawer label>input:not([type]){height:42px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font-size:15px}
+.jv-drawer select,.jv-drawer label>input:not([type]),.jv-drawer label>input[type=password]{height:42px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font-size:15px}
 .jv-drawer input[type=range]{accent-color:var(--acc);height:26px}
 .jv-drawer .jv-credit{color:var(--acc-ink)}
 .jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:40px;color:var(--ink)!important;font-weight:400!important;font-size:14px!important}
@@ -1659,7 +1669,7 @@ const CSS = `
 .jv-swatches{display:flex;flex-wrap:wrap;gap:10px}
 .jv-swatches button{width:36px;height:36px;border-radius:50%;border:3px solid var(--surface);background:var(--sw);cursor:pointer;box-shadow:0 0 0 1px var(--line)}
 .jv-swatches button.on{box-shadow:0 0 0 2px var(--ink)}
-.jv-reset{min-height:42px;padding:0 16px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:inherit;font-size:14px;cursor:pointer;transition:all .2s}
+.jv-reset{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:0 16px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:inherit;font-size:14px;cursor:pointer;transition:all .2s}
 .jv-reset:hover{border-color:var(--acc);background:var(--acc-soft)}
 .jv-tour-scrim{justify-content:center;align-items:center;z-index:20}
 .jv-tour{position:relative;display:flex;flex-direction:column;width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:28px 30px;border-radius:28px;background:var(--surface);box-shadow:0 30px 80px rgba(40,25,10,.25);font-size:15px;line-height:1.55;color:var(--ink);animation:jv-rise .3s ease-out}
@@ -1709,6 +1719,23 @@ const CSS = `
 .jv-nuit .jv-send:disabled{color:#5c4d3c}
 .jv-nuit .jv-scrim{background:rgba(0,0,0,.45)}
 .jv-nuit .jv-idle .jv-dot,.jv-nuit.jv-idle .jv-dot{background:#6d5d4a}
+.jv-mcp{width:min(480px,calc(100% - 24px))}
+.jv-mcp-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.jv-mcp-item{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border-radius:16px;background:var(--bg);border:1px solid var(--line)}
+.jv-mcp-row{display:flex;align-items:center;gap:10px}
+.jv-mcp-row b{flex:1;font-size:15px}
+.jv-mcp-del{width:34px;height:34px}
+.jv-mcp-dot{width:9px;height:9px;border-radius:50%;background:#b9a892}
+.jv-mcp-ok .jv-mcp-dot{background:#2f9e44;box-shadow:0 0 0 3px rgba(47,158,68,.18)}
+.jv-mcp-err .jv-mcp-dot{background:#d9480f;box-shadow:0 0 0 3px rgba(217,72,15,.18)}
+.jv-mcp-what{font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}
+.jv-mcp-state{font-size:13px;color:var(--ink)}
+.jv-mcp-err .jv-mcp-state{color:#d9480f}
+.jv-mcp-busy{margin:0;color:var(--acc-ink);font-weight:600;animation:jv-blink 1.2s ease-in-out infinite}
+.jv-mcp-error{margin:0;padding:10px 12px;border-radius:12px;background:rgba(217,72,15,.1);color:#c2410c;font-size:14px}
+.jv-mcp-form{gap:12px!important}
+.jv-drawer textarea{padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:13px/1.45 ui-monospace,Menlo,monospace;resize:vertical}
+.jv-mcp-foot{font-size:12.5px}
 .jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
 .jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
 .jv-look-humanoid{background:#120b05;--ink:#fff3e0;--muted:#c9ab84;--surface:#21160c;--bg:#170f07;--line:rgba(255,220,170,.12);--acc-soft:color-mix(in srgb,var(--acc) 18%,#21160c);--acc-ink:var(--acc)}
