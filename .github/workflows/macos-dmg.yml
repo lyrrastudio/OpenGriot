@@ -61,12 +61,28 @@ jobs:
             "$GITHUB_WORKSPACE/$APP/Resources/bin/uv" sync --frozen --no-dev --python 3.12 \
             --extra desktop --extra ultron-desktop
           .venv/bin/python -c "import ultron.ultron_desktop, ultron.griot_window, webview, faster_whisper, sounddevice, pystray, edge_tts, onnxruntime; print('imports ok')"
-          # Griot's own window must open and stay up (no browser tab).
-          .venv/bin/python -m ultron.griot_window http://127.0.0.1:9/ultron </dev/null &
+          # Griot's own window must open, stay up and draw the HUD (WebKit, not Chrome).
+          cat > /tmp/spa.py <<'PY'
+          import http.server, os, sys
+          root = sys.argv[1]
+          class H(http.server.SimpleHTTPRequestHandler):
+              def __init__(self, *a, **k):
+                  super().__init__(*a, directory=root, **k)
+              def send_head(self):
+                  if not os.path.exists(self.translate_path(self.path.split("?")[0])):
+                      self.path = "/index.html"
+                  return super().send_head()
+          http.server.ThreadingHTTPServer(("127.0.0.1", 8765), H).serve_forever()
+          PY
+          .venv/bin/python /tmp/spa.py src/ultron/server/static &
+          S=$!
+          .venv/bin/python -m ultron.griot_window http://127.0.0.1:8765/ultron </dev/null &
           W=$!
-          sleep 10
+          sleep 25
           kill -0 "$W" && echo "window ok"
-          kill "$W"
+          kill "$W" "$S" || true
+          cat ~/Library/Logs/OpenGriot/window.log
+          grep -q "page ready" ~/Library/Logs/OpenGriot/window.log
 
       - uses: actions/upload-artifact@v7
         with:
