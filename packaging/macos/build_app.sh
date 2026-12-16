@@ -50,13 +50,33 @@ cp -R "$(dirname "$BIN")/." "$C/Resources/ollama/"
 if [ -d "$(dirname "$BIN")/../lib" ] && [ "$(dirname "$BIN")" != "$TMP/ollama" ]; then
   cp -R "$(dirname "$BIN")/../lib" "$C/Resources/"
 fi
-"$C/Resources/ollama/ollama" --version || true
+# Ollama's archive serves Intel Macs too. Keep only Apple silicon code: macOS
+# warns "end of support for Intel-based apps" about any Intel-only file in an app.
+while IFS= read -r -d '' f; do
+  archs="$(lipo -archs "$f" 2>/dev/null || true)"
+  [ -z "$archs" ] && continue                      # not Mach-O
+  if [[ " $archs " != *" arm64 "* ]]; then
+    echo "  remove Intel-only $(basename "$f")"; rm -f "$f"
+  elif [ "$archs" != "arm64" ]; then
+    lipo -thin arm64 "$f" -output "$f.arm64" && mv "$f.arm64" "$f"
+  fi
+done < <(find "$C/Resources" -type f -print0)
+find "$C/Resources" -name "._*" -delete
+"$C/Resources/ollama/ollama" --version  # must still run after thinning
 
 echo "== Icon"
 python3 -m venv "$TMP/venv"
 "$TMP/venv/bin/pip" install --quiet pillow
 "$TMP/venv/bin/python" "$HERE/make_icon.py" "$TMP/AppIcon.iconset"
 iconutil -c icns "$TMP/AppIcon.iconset" -o "$C/Resources/AppIcon.icns"
+
+echo "== Check: Apple silicon only"
+bad=0
+while IFS= read -r -d '' f; do
+  archs="$(lipo -archs "$f" 2>/dev/null || true)"
+  if [ -n "$archs" ] && [ "$archs" != "arm64" ]; then echo "  not arm64-only: $f ($archs)"; bad=1; fi
+done < <(find "$APP" -type f -print0)
+[ "$bad" = 0 ] || { echo "Intel code left in the app"; exit 1; }
 
 echo "== Sign (ad hoc)"
 codesign --force --deep --sign - "$APP"
