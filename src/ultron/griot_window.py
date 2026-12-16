@@ -9,10 +9,12 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 TITLE = "Griot"
 STORAGE = Path.home() / "Library" / "Application Support" / "OpenGriot" / "window"
+LOG = Path.home() / "Library" / "Logs" / "OpenGriot" / "window.log"
 
 
 def _brand_app() -> None:
@@ -31,6 +33,50 @@ def _brand_app() -> None:
                 NSApplication.sharedApplication().setApplicationIconImage_(image)
     except Exception:  # cosmetic only
         pass
+
+
+PROBE = (
+    "JSON.stringify({url: location.href,"
+    " root: (document.getElementById('root') || {innerHTML: ''}).innerHTML.length,"
+    " errors: window.__griotErrors || null,"
+    " speech: !!(window.SpeechRecognition || window.webkitSpeechRecognition),"
+    " voices: 'speechSynthesis' in window, mic: !!navigator.mediaDevices})"
+)
+
+
+def _log(msg: str) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def watch(window, url: str) -> None:
+    """Reload while the server is still starting; log what the page shows."""
+    _log(f"open {url}")
+    for attempt in range(90):
+        time.sleep(2)
+        try:
+            state = window.evaluate_js(PROBE)
+        except Exception as e:  # window closed or not ready
+            state = f"probe failed: {e}"
+        if attempt in (2, 10) or attempt % 15 == 0:
+            _log(f"page {state}")
+        if (
+            isinstance(state, str)
+            and '"root":0' not in state
+            and "probe failed" not in state
+        ):
+            _log(f"page ready {state}")
+            return
+        if attempt % 3 == 2:  # nothing drawn yet: the server may not be up, try again
+            try:
+                window.load_url(url)
+            except Exception:
+                return
+    _log("page still empty after 3 minutes")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
                     pass
 
     threading.Thread(target=listen, daemon=True, name="griot-window-show").start()
+    threading.Thread(
+        target=watch, args=(window, url), daemon=True, name="griot-window-watch"
+    ).start()
     # Not private: the HUD keeps its settings (theme, voice, language) between runs.
     webview.start(private_mode=False, storage_path=str(STORAGE))
     return 0

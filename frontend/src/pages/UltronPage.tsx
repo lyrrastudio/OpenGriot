@@ -17,6 +17,26 @@ import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, 
  * neural orb (WebGL, lib/neuralOrb.ts), with the classic canvas web as fallback.
  */
 
+// Griot's Mac window (WKWebView) may lack the Web Speech voices: silent stand-ins keep the page alive.
+if (typeof window !== 'undefined' && !('speechSynthesis' in window)) {
+  const w = window as unknown as Record<string, unknown>;
+  w.speechSynthesis = {
+    getVoices: () => [],
+    speak: (u: { onend?: () => void }) => setTimeout(() => u.onend?.(), 0),
+    cancel: () => undefined,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  };
+  w.SpeechSynthesisUtterance = class {
+    text: string;
+    onend?: () => void;
+    onerror?: () => void;
+    constructor(text: string) {
+      this.text = text;
+    }
+  };
+}
+
 const REPO = 'github.com/lyrrastudio/OpenGriot';
 // Opened in Griot's own Mac window (ultron.griot_window): nothing to exit to.
 const IN_WINDOW = new URLSearchParams(window.location.search).has('fenetre');
