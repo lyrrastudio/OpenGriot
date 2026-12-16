@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import time
 import webbrowser
 from pathlib import Path
@@ -255,6 +256,12 @@ def _startup_entries() -> list[dict[str, Any]]:
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:
     """Run a tool. Returns a result, or {"confirm": text, "action": ..., "args": ...}."""
+    if sys.platform == "darwin":  # OpenGriot: the Mac way (AppleScript, open)
+        from ultron.server import mac_control
+
+        out = mac_control.run(name, args, said)
+        if out is not None:
+            return out
     if name == "open_app":
         target = str(args.get("name", "")).strip()
         key = target.lower()
@@ -292,7 +299,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         }
 
     if name == "system_status":
-        disk = shutil.disk_usage("C:\\")
+        disk = shutil.disk_usage("C:\\" if sys.platform == "win32" else "/")
         mem = psutil.virtual_memory()
         # ponytail: rank by memory only; timing CPU per process took ~10 s on
         # this laptop. Overall CPU % is still reported.
@@ -367,6 +374,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 def execute(action: str, args: dict[str, Any]) -> str:
     """Run a user-approved action prepared by run()."""
+    if sys.platform == "darwin":
+        from ultron.server import mac_control
+
+        out = mac_control.execute(action, args)
+        if out is not None:
+            return out
     if action == "open_url":
         webbrowser.open(args["url"])
         return f"Opened {urlparse(args['url']).hostname}."

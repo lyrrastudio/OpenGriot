@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import smtplib
+import sys
 import time
 from datetime import datetime
 from email.header import decode_header, make_header
@@ -726,6 +727,152 @@ def _forget_voice() -> str:
     return "I haven't learned your voice yet, so there's nothing to forget."
 
 
+# -- OpenGriot: French instant commands ---------------------------------------------
+_JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+_MOIS = [
+    "janvier", "février", "mars", "avril", "mai", "juin",
+    "juillet", "août", "septembre", "octobre", "novembre", "décembre",
+]  # fmt: skip
+
+
+def _heure_fr(now: datetime | None = None) -> str:
+    now = now or datetime.now()
+    if now.hour == 0 and now.minute == 0:
+        return "Il est minuit."
+    if now.hour == 12 and now.minute == 0:
+        return "Il est midi."
+    return (
+        f"Il est {now.hour} h {now.minute:02d}."
+        if now.minute
+        else f"Il est {now.hour} h."
+    )
+
+
+def _date_fr(now: datetime | None = None) -> str:
+    now = now or datetime.now()
+    jour = "1er" if now.day == 1 else str(now.day)
+    return (
+        f"Nous sommes {_JOURS[now.weekday()]} {jour} {_MOIS[now.month - 1]} {now.year}."
+    )
+
+
+_MAC = sys.platform == "darwin"
+
+
+def _oublie_voix() -> str:
+    from ultron import voice_id
+
+    if voice_id.forget():
+        return "C'est fait. Je répondrai de nouveau à toutes les voix."
+    return "Je n'ai pas encore appris ta voix, il n'y a rien à oublier."
+
+
+_NFR = r"(\d{1,3})\s*(%|pour ?cent)?"
+_INSTANT_FR: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(r"(oublie|efface|supprime) ma voix", re.I),
+        lambda m: _oublie_voix(),
+    ),
+    (
+        re.compile(
+            r"(apprends|enregistre|m[ée]morise|retiens|configure) ma voix", re.I
+        ),
+        lambda m: (
+            _voice_setup(),
+            "J'ouvre la configuration de la voix. Lis chaque phrase à l'écran quand tu es prêt.",
+        )[1],
+    ),
+    (
+        re.compile(
+            r"(quelle heure (est-il|il est)|il est quelle heure|t'as l'heure|tu as l'heure"
+            r"|quelle heure|l'heure)( maintenant| s'il te pla[iî]t)?",
+            re.I,
+        ),
+        lambda m: _heure_fr(),
+    ),
+    (
+        re.compile(
+            r"(quel jour (sommes-nous|on est|est-on|nous sommes)|on est quel jour"
+            r"|quelle est la date( d'aujourd'hui)?|quelle date( on est| sommes-nous)?"
+            r"|c'est quel jour|la date)( aujourd'hui)?",
+            re.I,
+        ),
+        lambda m: _date_fr(),
+    ),
+    (
+        re.compile(rf"(mets|r[èe]gle|passe) (le )?(volume|son) (à|a) {_NFR}", re.I),
+        lambda m: ("media_control", {"action": "set_volume", "level": int(m.group(5))}),
+    ),
+    (
+        re.compile(
+            r"(monte|augmente) (le son|le volume)|plus fort|(baisse|diminue) (le son|le volume)"
+            r"|moins fort",
+            re.I,
+        ),
+        lambda m: (
+            "media_control",
+            {
+                "action": "volume_down"
+                if re.search(r"baisse|diminue|moins", m.group(0), re.I)
+                else "volume_up"
+            },
+        ),
+    ),
+    (
+        re.compile(r"(coupe|remets|r[ée]active) le son|mode muet", re.I),
+        lambda m: ("media_control", {"action": "mute"}),
+    ),
+    (
+        re.compile(
+            r"(mets |fais )?(pause|play|lecture)|(mets|lance|reprends) (la musique|la lecture)"
+            r"|(mets|fais) (la musique )?en pause",
+            re.I,
+        ),
+        lambda m: ("media_control", {"action": "play_pause"}),
+    ),
+    (
+        re.compile(
+            r"((la |le )?(chanson|morceau|piste|titre) suivante?|suivante?|passe (à la|au) suivante?"
+            r"|change de (chanson|morceau))",
+            re.I,
+        ),
+        lambda m: ("media_control", {"action": "next"}),
+    ),
+    (
+        re.compile(
+            r"((la |le )?(chanson|morceau|piste|titre) pr[ée]c[ée]dente?|pr[ée]c[ée]dente?"
+            r"|reviens (à la|au) pr[ée]c[ée]dente?)",
+            re.I,
+        ),
+        lambda m: ("media_control", {"action": "previous"}),
+    ),
+    (
+        re.compile(
+            rf"(mets|r[èe]gle|passe) la luminosit[ée] (de l'[ée]cran )?(à|a) {_NFR}",
+            re.I,
+        ),
+        lambda m: ("set_brightness", {"level": int(m.group(4))}),
+    ),
+    (
+        re.compile(
+            r"verrouille (mon |le |l')?(mac|ordinateur|ordi|[ée]cran|session)", re.I
+        ),
+        lambda m: ("lock_pc", {}),
+    ),
+    (
+        re.compile(
+            r"(qu'est-ce qu'il y a|qu'y a-t-il) sur (mon |l')[ée]cran"
+            r"|(d[ée]cris|lis|regarde) (mon |l')[ée]cran|qu'est-ce que je regarde",
+            re.I,
+        ),
+        lambda m: ("read_screen", {"question": "Qu'y a-t-il sur cet écran ?"}),
+    ),
+    (
+        re.compile(r"(ouvre|lance|d[ée]marre) ([^\W\d_][\w' -]{1,30})", re.I),
+        lambda m: ("open_app", {"name": m.group(2).strip()}),
+    ),
+]
+
 _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     (
         re.compile(r"(please )?(forget|delete|reset) my voice( please)?[.!]?", re.I),
@@ -836,7 +983,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 def _instant(conv: str, said: str) -> str | None:
     text = _FILLER.sub("", said.strip())
-    for pat, act in _INSTANT:
+    for pat, act in [*_INSTANT_FR, *_INSTANT]:
         m = pat.fullmatch(text)
         if not m:
             continue
@@ -849,7 +996,12 @@ def _instant(conv: str, said: str) -> str | None:
 
             key = args["name"].lower()
             # Only well-known apps; anything else ("open wikipedia and press F12") needs the model.
-            if (
+            if _MAC:
+                from ultron.server import mac_control
+
+                if mac_control.find_app(key) is None:
+                    return None
+            elif (
                 key not in pc_control._ALIASES
                 and key not in pc_control._start_menu_shortcuts()
             ):
