@@ -39,10 +39,17 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*(please|sir|ultron)?[\s.!]*$",
+    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?|"
+    # OpenGriot: French confirmations
+    r"oui|ouais|d'accord|vas-y|vas y|envoie(-le)?|confirme|fais-le|c'est bon)\b"
+    r"[\s.!,]*(please|sir|ultron|griot|s'il te pla[iî]t|vas-y|envoie(-le)?)?[\s.!]*$",
     re.I,
 )
-_NO = re.compile(r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b", re.I)
+_NO = re.compile(
+    r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do|"
+    r"non|annule|laisse tomber|surtout pas|arr[eê]te)\b",
+    re.I,
+)
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # Reserved/placeholder domains (RFC 2606) the model invents when it lacks an address.
 _PLACEHOLDER = re.compile(
@@ -697,7 +704,9 @@ _TEXT_CALL_START = re.compile(r"<(tool_call|function=)")
 # word on a GTX 1650), so plain pattern matching is the fast path. Patterns are
 # anchored to the whole sentence: anything longer or compound goes to the cloud.
 _FILLER = re.compile(
-    r"^\W*((hey|ok|okay)\s+)?(ultron\W+)?(please\s+|can you\s+|could you\s+)?|\W*(please|ultron|sir)?\W*$",
+    r"^\W*((hey|ok|okay|h[eé]|dis)\s+)?((ultron|griot)\W+)?"
+    r"(please\s+|can you\s+|could you\s+|s'il te pla[iî]t\s+|peux-tu\s+|tu peux\s+)?"
+    r"|\W*(please|ultron|griot|sir|s'il te pla[iî]t)?\W*$",
     re.I,
 )
 _N = r"(\d{1,3})\s*(%|percent)?"
