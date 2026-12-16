@@ -21,6 +21,9 @@ from ultron import griot_lang as lang
         "Gri-o",
         "Gréo",
         "griots",
+        "Gris eau",
+        "Grillo",
+        "Hé Grio, ça va ?",
     ],
 )
 def test_wake_word_variants(heard):
@@ -95,3 +98,9 @@ def test_desktop_uses_griot_and_mac_login_item():
     plist = d._launch_agent()
     assert "com.opengriot.desktop" in plist and "ultron.ultron_desktop" in plist
     assert d.is_echo("je suis Griot ton assistant", ["Je suis Griot, ton assistant."])
+
+
+def test_griot_is_said_gri_o():
+    assert lang.speakable("Je suis Griot.") == "Je suis Grio."
+    assert lang.speakable("Bonjour griot !") == "Bonjour grio !"
+    assert lang.speakable("Griotte") == "Griotte"  # another word: untouched
