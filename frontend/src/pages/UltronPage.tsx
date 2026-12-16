@@ -9,26 +9,29 @@ import { UltronTour, VOICE } from '../components/UltronTour';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 
 /**
- * Ultron voice mode — a holographic HUD around a reactive core.
+ * Griot voice mode (OpenGriot: French, amber look) — a holographic HUD around a reactive core.
  * Loop: listen (browser VAD) -> transcribe -> stream reply (OmniRoute cloud
  * combo, local model as backup) -> speak sentence by sentence -> listen.
  * Rings are SVG rotated by CSS (GPU, crisp at any DPI); the core is the v3
  * neural orb (WebGL, lib/neuralOrb.ts), with the classic canvas web as fallback.
  */
 
-const REPO = 'github.com/codeWithNitish01/OpenUltron';
+const REPO = 'github.com/lyrrastudio/OpenGriot';
+// OpenGriot derives from Open Ultron by Nitish (Apache 2.0); credit kept in the settings.
+const UPSTREAM = 'github.com/codeWithNitish01/OpenUltron';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
-  ultron: { label: 'Ultron red', c: '#ff2a1f' },
-  neon: { label: 'Neon blue', c: '#2f9bff' },
-  arc: { label: 'Arc cyan', c: '#3ee6ff' },
-  crimson: { label: 'Crimson', c: '#ff4d5e' },
-  gold: { label: 'Gold', c: '#ffc247' },
-  emerald: { label: 'Emerald', c: '#3dffa8' },
+  griot: { label: 'Ambre Griot', c: '#ffa630' },
+  ultron: { label: 'Rouge', c: '#ff2a1f' },
+  neon: { label: 'Bleu néon', c: '#2f9bff' },
+  arc: { label: 'Cyan', c: '#3ee6ff' },
+  crimson: { label: 'Cramoisi', c: '#ff4d5e' },
+  gold: { label: 'Or', c: '#ffc247' },
+  emerald: { label: 'Émeraude', c: '#3dffa8' },
   violet: { label: 'Violet', c: '#b388ff' },
 } as const;
 type Accent = keyof typeof ACCENTS;
@@ -47,7 +50,7 @@ const KOKORO_VOICES = [
 type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN';
+  lang: 'fr-FR' | 'fr-CA' | 'fr-BE' | 'en-GB' | 'en-US';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -64,16 +67,16 @@ type Settings = {
 };
 
 const DEFAULTS: Settings = {
-  accent: 'ultron',
+  accent: 'griot',
   ears: 'browser',
-  lang: 'en-IN',
+  lang: 'fr-FR',
   engine: 'ultron',
   browserVoice: '',
   kokoroVoice: 'bm_george',
   rate: 1.05,
   model: 'ultron-free',
   replyStyle: 'short',
-  callMe: 'sir',
+  callMe: '',
   creator: '',
   wakeWord: false,
   sensitivity: 3,
@@ -89,8 +92,8 @@ const IDLE_RECORDER_RESET_MS = 12000;
 const HISTORY_LIMIT = 12;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply.
-const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
+const LEARN_VOICE = /\b((learn|train on|record|set up|remember) my voice|(apprends|enregistre|retiens|m[ée]morise) ma voix)\b/i;
+const STOP_WORDS = /^\s*(ok(ay)?\s+)?((griot|grio|gri-o)\s*,?\s+)?(stop|arr[êe]te|tais-toi|chut|silence|attends|annule|[çc]a suffit|wait|enough)\b[\s.!,]*(griot|grio|s'il te pla[îi]t)?[\s.!]*$/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -122,8 +125,8 @@ async function isOwnerVoice(ring: Ring, from: number, to: number): Promise<boole
 function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
-    // Ultron -> Ultron: move old saved settings onto Ultron's voice and colour once.
-    if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: 'ultron', accent: 'ultron' });
+    // OpenGriot: move old saved settings onto Griot's amber look, French ears and voice once.
+    if (saved.griot !== 1) Object.assign(saved, { griot: 1, engine: 'ultron', accent: 'griot', lang: 'fr-FR', callMe: '' });
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     return { ...DEFAULTS, ...saved };
@@ -135,36 +138,39 @@ function loadSettings(): Settings {
 function systemPrompt(s: Settings): string {
   const length =
     s.replyStyle === 'short'
-      ? 'Reply in one to three short spoken sentences.'
-      : 'Reply thoroughly but conversationally, in short spoken sentences.';
+      ? 'Réponds en une à trois phrases courtes, comme à l’oral.'
+      : 'Réponds de façon complète mais naturelle, en phrases courtes, comme à l’oral.';
   const language =
-    s.lang === 'hi-IN'
-      ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
-      : 'Always reply in English, even if the user mixes in Hindi words.';
+    s.lang.startsWith('en')
+      ? 'Always reply in English.'
+      : 'Réponds toujours en français, même si la personne mélange des mots anglais. Tutoie la personne.';
   return (
-    'Your name is Ultron: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ' +
-    'Never call yourself Nemotron, Qwen, Gemma or any model name, and never mention NVIDIA, Google or who trained you. ' +
-    'If asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. ' +
-    'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
-    `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
-    (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
-    `The current time is ${new Date().toLocaleString()}.`
+    'Tu t’appelles Griot : un assistant personnel chaleureux, calme, précis et très capable. Tu parles à voix haute. ' +
+    'Ne te présente jamais comme Nemotron, Qwen, Gemma ou un autre nom de modèle, et ne parle jamais de NVIDIA, Google ou de qui t’a entraîné. ' +
+    'Si on te demande qui tu es, réponds : Je suis Griot, ton assistant personnel. ' +
+    'La reconnaissance vocale peut mal entendre ; si une demande paraît incompréhensible, demande gentiment de répéter. ' +
+    `${language} ${length} N’utilise jamais de markdown, de listes, de blocs de code ni d’emoji. ` +
+    (s.callMe ? `Appelle la personne « ${s.callMe} » de temps en temps. ` : '') +
+    `Nous sommes le ${new Date().toLocaleString('fr-FR')}.`
   );
 }
 
 function cleanForSpeech(text: string, creator = ''): string {
-  const by = creator ? `created by ${creator}` : 'created by my creator';
+  const by = creator ? `créé par ${creator}` : 'créé par mon créateur';
   return text
     .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
     // ponytail: Nemotron ignores persona prompts (verified against NVIDIA's API
     // directly), so rename it in the output. Swap models if this ever leaks.
-    .replace(/\b(a |an )?(large )?language model (called |named )?Nemotron\b/gi, 'Ultron')
-    .replace(/\bNemotron\b/gi, 'Ultron')
+    .replace(/\b(a |an )?(large )?language model (called |named )?Nemotron\b/gi, 'Griot')
+    .replace(/\bNemotron\b/gi, 'Griot')
     .replace(/\b(a |an )?(large )?language model\b/gi, 'an Artificial Intelligence')
     .replace(/\b(trained|created|made|developed|built) by (the )?(researchers |team )?(from |at )?NVIDIA( researchers| team)?/gi, by)
     // Creator name is applied here, on this PC only; the cloud model never sees it.
     .replace(/\b(created |made |built )?by (your|my|the user's) creator\b/gi, by)
-    .replace(/\bbuilt on Ultron\b/gi, by)
+    .replace(/\bbuilt on (Ultron|Griot)\b/gi, by)
+    // Griot is said « gri-o » (silent t): spell it so French voices say it right.
+    .replace(/\bGriot\b/g, 'Grio')
+    .replace(/\bgriot\b/g, 'grio')
     .replace(/[*_#`>~]/g, '')
     .replace(/\[(.*?)\]\(.*?\)/g, '$1')
     .replace(/\s+/g, ' ')
@@ -221,8 +227,11 @@ async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
 function pickBrowserVoice(name: string): SpeechSynthesisVoice | undefined {
   const voices = speechSynthesis.getVoices();
   if (name) return voices.find((v) => v.name === name);
-  // Edge ships natural neural voices; prefer a British male, then any en-GB.
+  // OpenGriot: prefer a French male voice (macOS Thomas, Edge Henri), then any French voice.
   return (
+    voices.find((v) => /^fr/i.test(v.lang) && /Henri.*Natural|Thomas|Nicolas|Daniel/i.test(v.name)) ||
+    voices.find((v) => /^fr-FR/i.test(v.lang)) ||
+    voices.find((v) => /^fr/i.test(v.lang)) ||
     voices.find((v) => /Ryan.*Natural|Thomas.*Natural/i.test(v.name)) ||
     voices.find((v) => /en-GB/i.test(v.lang) && /Natural/i.test(v.name)) ||
     voices.find((v) => /George|Ryan/i.test(v.name)) ||
@@ -648,8 +657,8 @@ export function UltronPage() {
       // A worked example pins the persona harder than the system prompt alone:
       // Nemotron otherwise falls back to "I'm a model trained by NVIDIA".
       const persona = [
-        { role: 'user', content: 'Who are you, and are you Nemotron or made by NVIDIA?' },
-        { role: 'assistant', content: `I am Ultron, ${s.callMe || 'sir'}, an Artificial Intelligence created by your creator.` },
+        { role: 'user', content: 'Qui es-tu ? Tu es Nemotron, ou fait par NVIDIA ?' },
+        { role: 'assistant', content: `Je suis Griot${s.callMe ? `, ${s.callMe}` : ''}, ton assistant personnel.` },
       ];
       const messages = [{ role: 'system', content: systemPrompt(s) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
@@ -842,16 +851,17 @@ export function UltronPage() {
         resume();
       };
       // Whisper hallucinates short filler on near-silence; ignore it.
-      if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
+      if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|merci\.?|\.+)$/i.test(said)) return ignore('ça ressemblait à du bruit');
       if (settingsRef.current.wakeWord) {
         // ponytail: fuzzy list of how speech-to-text tends to mishear "Ultron".
-        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b/i;
+        // OpenGriot: « gri-o » (silent t) and how speech-to-text tends to write it.
+        const WAKE = /\b(griots?|grillots?|gri[ -]?ot|gri[ -]?o|gris[ -]?(?:haut|o|eau|ot|os)|gr[ié]au[xs]?|gr[ié]o|grio|griaut|gryot|griyo|grillo|grilo|grieux|grizo)\b/i;
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
-        if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
+        if (!awake && !WAKE.test(said)) return ignore('pas de « Griot » au début — désactive le mot d’éveil dans les Réglages pour parler librement');
         if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Oui ?';
       }
       await respond(said);
     },
@@ -1119,22 +1129,22 @@ export function UltronPage() {
   const accent = ACCENTS[settings.accent].c;
   const listening = !!streamRef.current && phase !== 'idle';
   const statusText = {
-    idle: 'Standby',
+    idle: 'En veille',
     listening:
       settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Ultron”'
+        ? 'J’attends « Griot »'
         : settings.wakeWord
-          ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-          : 'Listening',
-    thinking: 'Processing',
-    speaking: 'Speaking',
+          ? `À l’écoute · suite ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
+          : 'À l’écoute',
+    thinking: 'Je réfléchis',
+    speaking: 'Je parle',
   }[phase];
 
   return (
     <div className={`jv jv-${phase} jv-look-${look}`} style={{ '--acc': accent } as React.CSSProperties}>
       {look === 'humanoid' && (
         <div className="jv-humanoid" aria-hidden>
-          <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Ultron humanoid" tabIndex={-1}
+          <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Griot humanoïde" tabIndex={-1}
             // its own opaque origin: code it loads from the CDN can never call Ultron's API
             sandbox="allow-scripts" />
         </div>
@@ -1143,28 +1153,28 @@ export function UltronPage() {
       <div className="jv-grid" aria-hidden />
       {/* Credit on every launch and in every screen recording */}
       <div className="jv-splash" aria-hidden>
-        <div className="jv-brand">U·L·T·R·O·N</div>
-        <div className="jv-sub">Open Ultron · by Nitish</div>
+        <div className="jv-brand">G·R·I·O·T</div>
+        <div className="jv-sub">OpenGriot · Lyrra Studio</div>
         <div className="jv-sub jv-url">{REPO}</div>
       </div>
 
       <header className="jv-top">
         <div>
-          <div className="jv-brand">U·L·T·R·O·N</div>
-          <div className="jv-sub">Neural interface · online</div>
+          <div className="jv-brand">G·R·I·O·T</div>
+          <div className="jv-sub">Ton assistant vocal · en ligne</div>
           <a className="jv-credit" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer">
-            Open Ultron · {REPO}
+            OpenGriot · {REPO}
           </a>
         </div>
         <div className="jv-top-right">
-          <div className="jv-clock" aria-label="Current time">
-            <span>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-            <small>{now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</small>
+          <div className="jv-clock" aria-label="Heure">
+            <span>{now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
+            <small>{now.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })}</small>
           </div>
-          <button className="jv-icon" onClick={openActions} aria-label="Activity log" title="Everything Ultron did">
+          <button className="jv-icon" onClick={openActions} aria-label="Journal" title="Tout ce que Griot a fait">
             <History size={18} />
           </button>
-          <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Settings">
+          <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Réglages">
             <Settings2 size={18} />
           </button>
           <button
@@ -1173,7 +1183,7 @@ export function UltronPage() {
               shutdown();
               navigate('/');
             }}
-            aria-label="Exit voice mode (Esc)"
+            aria-label="Quitter le mode vocal (Échap)"
           >
             <X size={18} />
           </button>
@@ -1181,15 +1191,15 @@ export function UltronPage() {
       </header>
 
       <main className="jv-stage">
-        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Transcript">
+        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Conversation">
           <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-            <h2>Transcript</h2><span aria-hidden>{folded.log ? '▸' : '▾'}</span>
+            <h2>Conversation</h2><span aria-hidden>{folded.log ? '▸' : '▾'}</span>
           </button>
           <div ref={logRef} className="jv-log-body" aria-live="polite" hidden={folded.log}>
-            {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Press Space or tap the core, then speak. You can also type below.</p>}
+            {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Appuie sur Espace ou touche le cœur, puis parle. Tu peux aussi écrire en bas.</p>}
             {log.map((l, i) => l.role !== 'system' && (
               <p key={i} className={`jv-line jv-${l.role}`}>
-                <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
+                <b>{l.role === 'user' ? 'Toi' : l.role === 'ultron' ? 'Griot' : 'Système'}</b>
                 {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
               </p>
             ))}
@@ -1197,7 +1207,7 @@ export function UltronPage() {
         </aside>
 
         <div className="jv-core-wrap">
-          <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
+          <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Écouter' : phase === 'listening' ? 'Arrêter d’écouter' : 'Interrompre'}>
             <svg viewBox="0 0 400 400" className="jv-rings" aria-hidden>
               <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="9" strokeDasharray="1.4 5.3" opacity=".55" /></g>
               <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="16" strokeDasharray="2.5 98" /></g>
@@ -1218,18 +1228,18 @@ export function UltronPage() {
           <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
         </div>
 
-        <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="System status">
+        <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="État du système">
           <button className="jv-fold" onClick={() => fold('sys')} aria-expanded={!folded.sys}>
-            <h2>System</h2><span aria-hidden>{folded.sys ? '▸' : '▾'}</span>
+            <h2>Système</h2><span aria-hidden>{folded.sys ? '▸' : '▾'}</span>
           </button>
           <div hidden={folded.sys}>
           <dl>
-            <dt>Brain</dt>
-            <dd>{settings.model === 'ultron-free' ? 'Cloud · auto-fallback' : 'Local only'}</dd>
-            <dt>Ears</dt>
-            <dd>{settings.ears === 'browser' ? `Browser · ${settings.lang}` : 'Whisper · local'}</dd>
-            <dt>Voice</dt>
-            <dd>{settings.engine === 'ultron' ? 'Ultron' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
+            <dt>Cerveau</dt>
+            <dd>{settings.model === 'ultron-free' ? 'Cloud · secours local' : 'Local uniquement'}</dd>
+            <dt>Oreilles</dt>
+            <dd>{settings.ears === 'browser' ? `Navigateur · ${settings.lang}` : 'Whisper · local'}</dd>
+            <dt>Voix</dt>
+            <dd>{settings.engine === 'ultron' ? 'Griot' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Navigateur' : `Kokoro · ${settings.kokoroVoice}`}</dd>
           </dl>
           {bounty.active && (
             <>
@@ -1258,34 +1268,34 @@ export function UltronPage() {
       </main>
 
       <form className="jv-bar" onSubmit={sendTyped}>
-        <button type="button" className={`jv-mic ${listening ? 'on' : ''}`} onClick={onCore} aria-label={listening ? 'Stop listening' : 'Start listening'}>
+        <button type="button" className={`jv-mic ${listening ? 'on' : ''}`} onClick={onCore} aria-label={listening ? 'Arrêter d’écouter' : 'Écouter'}>
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
-        <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
-        <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
+        <label className="sr-only" htmlFor="jv-input">Message pour Griot</label>
+        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Écris une demande…" autoComplete="off" />
+        <button type="submit" className="jv-icon" aria-label="Envoyer" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
       </form>
 
       {actions && (
         <div className="jv-scrim" onClick={() => setActions(null)}>
-          <aside className="jv-drawer jv-actions" role="dialog" aria-label="Activity log" onClick={(e) => e.stopPropagation()}>
+          <aside className="jv-drawer jv-actions" role="dialog" aria-label="Journal" onClick={(e) => e.stopPropagation()}>
             <div className="jv-drawer-head">
-              <h2>Activity</h2>
-              <button className="jv-icon" onClick={() => setActions(null)} aria-label="Close activity log">
+              <h2>Journal</h2>
+              <button className="jv-icon" onClick={() => setActions(null)} aria-label="Fermer le journal">
                 <X size={18} />
               </button>
             </div>
-            <p className="jv-hint">Every tool Ultron used, newest first. Secrets and codes are hidden.</p>
-            {actions.length === 0 && <p className="jv-hint">Nothing yet.</p>}
+            <p className="jv-hint">Chaque outil utilisé par Griot, du plus récent au plus ancien. Les secrets et codes sont masqués.</p>
+            {actions.length === 0 && <p className="jv-hint">Rien pour l’instant.</p>}
             <ol>
               {actions.map((a, i) => (
                 <li key={i}>
                   <div>
                     <b>{a.tool}</b>
                     <time>
-                      {new Date(a.ts * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {a.channel}
+                      {new Date(a.ts * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {a.channel}
                     </time>
                   </div>
                   {a.args !== '{}' && <code>{a.args}</code>}
@@ -1300,16 +1310,16 @@ export function UltronPage() {
       {tour !== null && <UltronTour key={tour} start={tour} onClose={closeTour} />}
       {showSettings && (
         <div className="jv-scrim" onClick={() => setShowSettings(false)}>
-          <aside className="jv-drawer" role="dialog" aria-label="Ultron settings" onClick={(e) => e.stopPropagation()}>
+          <aside className="jv-drawer" role="dialog" aria-label="Réglages de Griot" onClick={(e) => e.stopPropagation()}>
             <div className="jv-drawer-head">
-              <h2>Settings</h2>
-              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="Close settings">
+              <h2>Réglages</h2>
+              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="Fermer les réglages">
                 <X size={18} />
               </button>
             </div>
 
             <fieldset>
-              <legend>Theme</legend>
+              <legend>Couleur</legend>
               <div className="jv-swatches">
                 {(Object.keys(ACCENTS) as Accent[]).map((k) => (
                   <button
@@ -1325,63 +1335,64 @@ export function UltronPage() {
             </fieldset>
 
             <label>
-              Look
+              Apparence
               <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
-                <option value="orb">Orb</option>
-                <option value="humanoid">Humanoid (Sentinel hologram, full screen)</option>
+                <option value="orb">Orbe</option>
+                <option value="humanoid">Humanoïde (hologramme, plein écran)</option>
               </select>
             </label>
 
             <label>
-              Core
+              Cœur
               <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="neural">Neural orb (red dust cloud, reacts to every state)</option>
-                <option value="classic">Classic web (lighter, no WebGL)</option>
+                <option value="neural">Orbe neuronal (nuage lumineux, réagit à chaque état)</option>
+                <option value="classic">Toile classique (plus léger, sans WebGL)</option>
               </select>
             </label>
 
             <label>
-              Brain
+              Cerveau
               <select value={settings.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
-                <option value="ultron-free">Cloud first (fast, free, auto-fallback)</option>
-                <option value="qwen3.5:2b">Local only (private, slower)</option>
+                <option value="ultron-free">Cloud d’abord (rapide, gratuit, secours local)</option>
+                <option value="qwen3.5:2b">Local uniquement (privé, plus lent)</option>
               </select>
             </label>
 
             <label>
-              Speech recognition
+              Reconnaissance vocale
               <select value={settings.ears} onChange={(e) => update({ ears: e.target.value as Settings['ears'] })}>
-                <option value="browser">Instant (browser, live captions; audio goes to Microsoft/Google)</option>
-                <option value="whisper">Private (local Whisper, ~2–4 s slower)</option>
+                <option value="browser">Instantanée (navigateur ; le son passe par Apple/Google)</option>
+                <option value="whisper">Privée (Whisper local, 2 à 4 s plus lent)</option>
               </select>
             </label>
 
             <label>
-              Language you speak
+              Langue que tu parles
               <select value={settings.lang} onChange={(e) => update({ lang: e.target.value as Settings['lang'] })}>
-                <option value="en-IN">English (India)</option>
-                <option value="en-GB">English (UK)</option>
-                <option value="en-US">English (US)</option>
-                <option value="hi-IN">Hindi (Ultron replies in Hindi)</option>
+                <option value="fr-FR">Français (France)</option>
+                <option value="fr-BE">Français (Belgique)</option>
+                <option value="fr-CA">Français (Canada)</option>
+                <option value="en-GB">Anglais (Griot répond en anglais)</option>
+                <option value="en-US">Anglais US (Griot répond en anglais)</option>
               </select>
             </label>
 
             <label>
-              Voice engine
+              Moteur de voix
               <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                <option value="ultron">Ultron (deep, metallic)</option>
-                <option value="browser">Instant (browser neural voices)</option>
-                <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
+                <option value="ultron">Griot (voix française naturelle)</option>
+                <option value="browser">Instantanée (voix du navigateur)</option>
+                <option value="kokoro">Kokoro (local, anglais, ~3 s par phrase)</option>
               </select>
             </label>
 
             {settings.engine === 'browser' ? (
               <label>
-                Voice
+                Voix
                 <select value={settings.browserVoice} onChange={(e) => update({ browserVoice: e.target.value })}>
-                  <option value="">Auto (best British voice)</option>
+                  <option value="">Auto (meilleure voix française)</option>
                   {voices
-                    .filter((v) => /^en/i.test(v.lang))
+                    .filter((v) => /^(fr|en)/i.test(v.lang))
                     .map((v) => (
                       <option key={v.name} value={v.name}>
                         {v.name.replace(/^Microsoft /, '')} · {v.lang}
@@ -1391,7 +1402,7 @@ export function UltronPage() {
               </label>
             ) : (
               <label>
-                Voice
+                Voix
                 <select value={settings.kokoroVoice} onChange={(e) => update({ kokoroVoice: e.target.value })}>
                   {KOKORO_VOICES.map(([id, name]) => (
                     <option key={id} value={id}>
@@ -1403,52 +1414,52 @@ export function UltronPage() {
             )}
 
             <label>
-              Speaking speed <output>{settings.rate.toFixed(2)}×</output>
+              Vitesse de parole <output>{settings.rate.toFixed(2)}×</output>
               <input type="range" min="0.7" max="1.5" step="0.05" value={settings.rate} onChange={(e) => update({ rate: Number(e.target.value) })} />
             </label>
 
             <label>
-              Replies
+              Réponses
               <select value={settings.replyStyle} onChange={(e) => update({ replyStyle: e.target.value as Settings['replyStyle'] })}>
-                <option value="short">Short and snappy</option>
-                <option value="detailed">Detailed</option>
+                <option value="short">Courtes et directes</option>
+                <option value="detailed">Détaillées</option>
               </select>
             </label>
 
             <label>
-              Ultron calls you
-              <input value={settings.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="sir" />
+              Griot t’appelle
+              <input value={settings.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="ton prénom (facultatif)" />
             </label>
 
             <label>
-              Created by (stays on this PC)
-              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="Your name" />
+              Créé par (reste sur ce Mac)
+              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="Ton nom" />
             </label>
 
             <label>
-              Pause before Ultron answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
+              Pause avant que Griot réponde <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
               <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
             </label>
 
             <label className="jv-check">
               <input type="checkbox" checked={settings.bargeIn} onChange={(e) => update({ bargeIn: e.target.checked })} />
-              Interrupt Ultron by talking over it (best with headphones)
+              Couper Griot en parlant par-dessus (mieux avec un casque)
             </label>
 
             <label>
-              Mic sensitivity <output>{['Noisy room', 'Low', 'Normal', 'High', 'Quiet room'][settings.sensitivity - 1]}</output>
+              Sensibilité du micro <output>{['Pièce bruyante', 'Basse', 'Normale', 'Haute', 'Pièce calme'][settings.sensitivity - 1]}</output>
               <input type="range" min="1" max="5" step="1" value={settings.sensitivity} onChange={(e) => update({ sensitivity: Number(e.target.value) })} />
             </label>
 
             <label className="jv-check">
               <input type="checkbox" checked={settings.wakeWord} onChange={(e) => update({ wakeWord: e.target.checked })} />
-              Say “Ultron” to start (follow-ups within 30 s don’t need it)
+              Dire « Griot » pour commencer (pas besoin pour les suites dans les 30 s)
             </label>
 
             <fieldset>
-              <legend>Your voice</legend>
+              <legend>Ta voix</legend>
               <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(VOICE))}>
-                Record my voice
+                Enregistrer ma voix
               </button>
               <button
                 className="jv-reset"
@@ -1459,15 +1470,22 @@ export function UltronPage() {
                     .then(() => (setShowSettings(false), setTour(VOICE)));
                 }}
               >
-                Reset my voice and start fresh
+                Effacer ma voix et recommencer
               </button>
             </fieldset>
             <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>
-              Replay the setup tour
+              Revoir la visite guidée
             </button>
             <button className="jv-reset" onClick={() => update(DEFAULTS)}>
-              Reset to defaults
+              Réglages par défaut
             </button>
+            <p className="jv-hint">
+              OpenGriot dérive d’
+              <a className="jv-credit" style={{ display: 'inline' }} href={`https://${UPSTREAM}`} target="_blank" rel="noopener noreferrer">
+                Open Ultron
+              </a>{' '}
+              (Apache 2.0).
+            </p>
           </aside>
         </div>
       )}
@@ -1476,10 +1494,10 @@ export function UltronPage() {
 }
 
 const CSS = `
-.jv{--bg:#070203;--panel:rgba(18,4,6,.42);--line:color-mix(in srgb,var(--acc) 28%,transparent);--text:#ffe8e4;--muted:#c49a95;
+.jv{--bg:#080604;--panel:rgba(20,14,6,.42);--line:color-mix(in srgb,var(--acc) 28%,transparent);--text:#fff3e0;--muted:#c9ab84;
   position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
-  background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 14%,#160405) 0%,var(--bg) 55%,#000 100%);
-  font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+  background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 14%,#171006) 0%,var(--bg) 55%,#000 100%);
+  font:15px/1.5 -apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .jv *{box-sizing:border-box}
 .jv-grid{position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
@@ -1513,7 +1531,7 @@ const CSS = `
 .jv-line{margin:0;font-size:15px;line-height:1.55}
 .jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
 .jv-ultron b{color:var(--acc)}
-.jv-system{color:#ffb4a8;font-size:13px}
+.jv-system{color:#ffd59a;font-size:13px}
 .jv-hint{margin:0;color:var(--muted);font-size:14px}
 .jv-dots{animation:jv-blink 1s steps(2) infinite}
 .jv-sys{align-self:center;margin:0}
@@ -1546,7 +1564,7 @@ const CSS = `
 .jv-look-humanoid .jv-stage{grid-template-columns:minmax(220px,300px) 1fr minmax(220px,300px)}
 .jv-look-humanoid .jv-core-wrap{align-self:end;margin-bottom:6px}
 .jv-look-humanoid .jv-log{align-self:start}
-.jv-look-humanoid{background:#030102;--panel:rgba(10,2,3,.28)}
+.jv-look-humanoid{background:#040302;--panel:rgba(12,8,3,.28)}
 .jv-top,.jv-stage,.jv-bar{z-index:1}
 .jv-fold{display:flex;justify-content:space-between;align-items:center;width:100%;padding:0;border:0;background:none;color:var(--acc);cursor:pointer;font:inherit}
 .jv-fold h2{margin:0!important}

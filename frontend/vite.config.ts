@@ -25,11 +25,11 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'Ultron',
-        short_name: 'Ultron',
-        description: 'On-device AI assistant',
-        theme_color: '#161618',
-        background_color: '#161618',
+        name: 'OpenGriot',
+        short_name: 'Griot',
+        description: 'Assistant vocal personnel, sur ton Mac',
+        theme_color: '#0e0c0a',
+        background_color: '#0e0c0a',
         display: 'standalone',
         icons: [
           { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },

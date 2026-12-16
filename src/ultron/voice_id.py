@@ -30,10 +30,11 @@ THRESHOLD = float(os.environ.get("ULTRON_VOICE_ID", "0.3"))
 MIN_SECONDS = 0.8  # shorter clips ("yes", "stop") can't be judged: let them through
 SR = 16000
 # Read-aloud lines for learning a voice, like phone assistants use.
+# OpenGriot: French sentences that start with the wake word.
 LINES = [
-    "Ultron, what's the weather like today?",
-    "Ultron, open my email and read the latest message.",
-    "Ultron, set a timer for ten minutes and remind me to stretch.",
+    "Griot, quel temps fait-il aujourd'hui ?",
+    "Griot, ouvre mes mails et lis-moi le dernier message.",
+    "Griot, mets un minuteur de dix minutes et rappelle-moi de m'étirer.",
 ]
 
 
