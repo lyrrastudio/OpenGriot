@@ -1315,12 +1315,19 @@ def _check(request: Request, json_body: bool = False) -> None:
     log, reminders or app usage.
     """
     origin = request.headers.get("origin")
-    if origin is not None and origin not in _ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
-    host = (request.headers.get("host") or "").lower()
-    host = host[: host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
+    raw_host = (request.headers.get("host") or "").lower()
+    host = (
+        raw_host[: raw_host.find("]") + 1]
+        if raw_host.startswith("[")
+        else raw_host.split(":")[0]
+    )
     if host not in _LOCAL_HOSTS:
         raise HTTPException(status_code=403, detail="Host not allowed")
+    # OpenGriot: the packaged app serves the HUD from this same server, so the
+    # HUD's own origin (this local host and port) is allowed too.
+    same_origin = origin is not None and origin.lower() == f"http://{raw_host}"
+    if origin is not None and origin not in _ALLOWED_ORIGINS and not same_origin:
+        raise HTTPException(status_code=403, detail="Origin not allowed")
     if json_body and not request.headers.get("content-type", "").lower().startswith(
         "application/json"
     ):
