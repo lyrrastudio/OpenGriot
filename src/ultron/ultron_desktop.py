@@ -412,7 +412,7 @@ class Mouth:
     def _local(self, text: str, gen: int) -> None:
         if MAC:  # offline French voice built into macOS
             self._say = subprocess.Popen(
-                ["say", "-v", lang.MAC_VOICE, text]
+                ["say", "-v", lang.MAC_VOICE, lang.speakable(text)]
             )  # nosemgrep
             while gen == self.gen and self._say.poll() is None:
                 time.sleep(0.1)
@@ -421,7 +421,7 @@ class Mouth:
 
         if self._sapi is None:
             self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
-        self._sapi.Speak(text, 1)  # async
+        self._sapi.Speak(lang.speakable(text), 1)  # async
         while gen == self.gen and not self._sapi.WaitUntilDone(100):
             pass
 
