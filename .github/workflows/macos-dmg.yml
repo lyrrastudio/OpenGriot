@@ -27,13 +27,16 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      - name: Use the reviewed npm toolchain (frontend requires npm 11)
+        run: npm install --global npm@11.19.0
 
       - name: Build the HUD
         working-directory: frontend
@@ -59,7 +62,7 @@ jobs:
             --extra desktop --extra ultron-desktop
           .venv/bin/python -c "import ultron.ultron_desktop, faster_whisper, sounddevice, pystray, edge_tts, onnxruntime; print('imports ok')"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: OpenGriot-${{ steps.v.outputs.version }}
           path: dist-mac/OpenGriot.dmg
