@@ -1,13 +1,17 @@
-"""Ultron desktop app: a tray icon that keeps Ultron running in the background
-and always listening for "Ultron".
+"""Griot desktop app: a menu bar (macOS) or tray (Windows) icon that keeps Griot
+running in the background and always listening for "Griot".
 
-Run:  .venv\\Scripts\\pythonw.exe -m ultron.ultron_desktop
-(the tray menu can also make it start with Windows).
+Modified for OpenGriot: French wake word, speech-to-text and voice (see
+griot_lang.py), and macOS support (menu bar icon, Core Audio mics, the
+offline `say` voice, a login item). Based on Open Ultron's desktop app.
+
+Run:  .venv/bin/python -m ultron.ultron_desktop          (macOS)
+      .venv\\Scripts\\pythonw.exe -m ultron.ultron_desktop  (Windows)
 
 Privacy by design:
 - Microphone audio never leaves this PC. The wake word (openWakeWord) and
   speech-to-text (faster-whisper) both run locally. Only the sentence you say
-  after "Ultron" is sent, as text, to the Ultron server on 127.0.0.1.
+  after "Griot" is sent, as text, to the Griot server on 127.0.0.1.
 - After a reply Ultron listens for a follow-up for a few seconds only, so
   nearby conversation isn't transcribed and sent to the cloud.
 - "Private voice" in the tray speaks with the offline Windows voice, so reply
@@ -25,6 +29,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -36,6 +41,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+from ultron import griot_lang as lang
 from ultron import voice_id
 from ultron.core.paths import get_config_dir
 
@@ -50,6 +56,9 @@ SR = 16000
 CHUNK = 1280  # 80 ms, openWakeWord's frame size
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+MAC = sys.platform == "darwin"
+WIN = sys.platform == "win32"
+LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.opengriot.desktop.plist"
 
 log = logging.getLogger("ultron.desktop")
 
@@ -62,19 +71,12 @@ _DEFAULTS = {
     "follow_up_s": 8,
     "pause_s": 1.1,
 }
-_HALLUCINATION = re.compile(
-    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
-)
-_STOP = re.compile(
-    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
-)
-# ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
-_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
-_WAKE_ANY = re.compile(
-    r"\b" + _ULTRON + r"\b", re.I
-)  # detection: "Ultron" anywhere in the burst
-_STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
+# French by default: see griot_lang.py to add spellings of "Griot".
+_HALLUCINATION = lang.HALLUCINATION
+_STOP = lang.STOP
+_WAKE_PREFIX = lang.WAKE_PREFIX
+_WAKE_ANY = lang.WAKE_ANY  # detection: "Griot" anywhere in the burst
+_STT_HINTS = lang.STT_HINTS
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
@@ -86,7 +88,7 @@ _VIRTUAL = re.compile(
 def load_settings() -> dict:
     try:
         s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
-        if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> Ultron's
+        if s["voice"].startswith(("en-", "hi-")):  # an Ultron voice -> Griot's
             s["voice"] = ""
         return s
     except (OSError, ValueError):
@@ -106,7 +108,8 @@ def load_env() -> None:
         "UV_NO_SYNC": "1",
     }.items():
         os.environ.setdefault(k, v)
-    os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
+    if WIN:
+        os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
     try:
         for line in KEYS.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
@@ -170,8 +173,14 @@ def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
-    if not _port_open(20128):
-        omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+    omni = (
+        Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+        if WIN
+        else shutil.which("omniroute")
+    )
+    # OmniRoute is optional on macOS: without it the brain answers from Ollama.
+    use_omni = bool(omni) and (WIN or Path(omni).is_file())
+    if use_omni and not _port_open(20128):
         log.info("Starting OmniRoute")
         _CHILDREN.append(
             subprocess.Popen(
@@ -198,7 +207,7 @@ def ensure_services() -> None:
         _CHILDREN.append(
             subprocess.Popen(
                 [
-                    str(ROOT / ".venv" / "Scripts" / "ultron.exe"),
+                    str(_venv_bin("ultron")),
                     "gui",
                     "--no-browser",
                     "--api-port",
@@ -214,10 +223,16 @@ def ensure_services() -> None:
             )
         )
     for _ in range(180):
-        if _port_open(20128) and _port_open(port):
+        if (_port_open(20128) or not use_omni) and _port_open(port):
             return
         time.sleep(1)
     log.warning("Services did not come up in time")
+
+
+def _venv_bin(name: str) -> Path:
+    if WIN:
+        return ROOT / ".venv" / "Scripts" / f"{name}.exe"
+    return ROOT / ".venv" / "bin" / name
 
 
 def stop_services() -> None:
@@ -232,7 +247,31 @@ def stop_services() -> None:
             pass
 
 
+def _launch_agent() -> str:
+    """A macOS login item: starts Griot in the background when you log in."""
+    py = _venv_bin("python")
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.opengriot.desktop</string>
+  <key>ProgramArguments</key>
+  <array><string>{py}</string><string>-m</string><string>ultron.ultron_desktop</string></array>
+  <key>WorkingDirectory</key><string>{ROOT}</string>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+"""
+
+
 def set_autostart(on: bool) -> None:
+    if MAC:
+        if on:
+            LAUNCH_AGENT.parent.mkdir(parents=True, exist_ok=True)
+            LAUNCH_AGENT.write_text(_launch_agent(), encoding="utf-8")
+        else:
+            LAUNCH_AGENT.unlink(missing_ok=True)
+        return
     import winreg
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -249,6 +288,8 @@ def set_autostart(on: bool) -> None:
 
 
 def autostart_on() -> bool:
+    if MAC:
+        return LAUNCH_AGENT.is_file()
     import winreg
 
     try:
@@ -281,7 +322,7 @@ AUDIO_LOCK = threading.Lock()
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
+    return [w for w in re.findall(r"[a-z0-9à-ÿ']+", text.lower()) if len(w) > 2]
 
 
 def is_echo(heard: str, said: list[str]) -> bool:
@@ -303,6 +344,7 @@ class Mouth:
         self.last_spoke = 0.0
         self.said: collections.deque = collections.deque(maxlen=8)  # (time, sentence)
         self._sapi = None
+        self._say: subprocess.Popen | None = None  # the macOS offline voice
         from ultron import ultron_voice
 
         ultron_voice.warm()  # so the first reply isn't held up by scipy's import
@@ -310,7 +352,7 @@ class Mouth:
         threading.Thread(target=self._loop, daemon=True, name="ultron-mouth").start()
 
     def say(self, text: str) -> None:
-        if re.search(r"[a-z0-9]", text, re.I):
+        if re.search(r"[a-z0-9à-ÿ]", text, re.I):
             self.q.put((self.gen, text))
 
     def stop(self) -> None:
@@ -318,6 +360,8 @@ class Mouth:
 
         self.gen += 1
         sd.stop()
+        if self._say is not None and self._say.poll() is None:
+            self._say.terminate()
         if self._sapi is not None:
             try:
                 self._sapi.Speak("", 3)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
@@ -338,11 +382,18 @@ class Mouth:
         return ultron_voice.synth(text, self.s.get("voice") or None)
 
     def _local(self, text: str, gen: int) -> None:
+        if MAC:  # offline French voice built into macOS
+            self._say = subprocess.Popen(
+                ["say", "-v", lang.MAC_VOICE, lang.speakable(text)]
+            )  # nosemgrep
+            while gen == self.gen and self._say.poll() is None:
+                time.sleep(0.1)
+            return
         import comtypes.client
 
         if self._sapi is None:
             self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
-        self._sapi.Speak(text, 1)  # async
+        self._sapi.Speak(lang.speakable(text), 1)  # async
         while gen == self.gen and not self._sapi.WaitUntilDone(100):
             pass
 
@@ -363,10 +414,12 @@ class Mouth:
             self.ready.put((gen, text, audio))
 
     def _loop(self) -> None:
-        import comtypes
         import sounddevice as sd
 
-        comtypes.CoInitialize()
+        if WIN:
+            import comtypes
+
+            comtypes.CoInitialize()
         while True:
             gen, text, audio = self.ready.get()
             if gen != self.gen:
@@ -407,11 +460,7 @@ def _persona(text: str) -> str:
 
 
 class Brain:
-    SYSTEM = (
-        "You are Ultron, the user's personal AI assistant, created by your creator. Address the user as 'sir'. "
-        "Your manner is calm, confident, precise and a little dramatic, but always loyal and helpful to the user. "
-        "You are speaking out loud: answer in one to three short sentences, no lists or markdown."
-    )
+    SYSTEM = lang.PERSONA
 
     def __init__(self, mouth: Mouth):
         self.mouth = mouth
@@ -421,11 +470,8 @@ class Brain:
         self.history.append({"role": "user", "content": text})
         messages = [
             {"role": "system", "content": self.SYSTEM},
-            {"role": "user", "content": "Who are you, and are you made by NVIDIA?"},
-            {
-                "role": "assistant",
-                "content": "I am Ultron, sir, an Artificial Intelligence created by your creator.",
-            },
+            {"role": "user", "content": lang.INTRO_Q},
+            {"role": "assistant", "content": lang.INTRO_A},
             *self.history[-12:],
         ]
         gen = self.mouth.gen
@@ -448,7 +494,7 @@ class Brain:
                         pending = pending[m.end() :]
         except Exception as exc:
             log.warning("Brain request failed: %s", exc)
-            full = full or "Sorry sir, I can't reach my brain right now."
+            full = full or lang.NO_BRAIN
             pending = pending or full
         if gen == self.mouth.gen:
             self.mouth.say(_persona(pending))
@@ -460,15 +506,31 @@ class Brain:
 # -- ears ------------------------------------------------------------------------------------
 
 
+def _host_api() -> int | None:
+    """The sound system to list mics from: MME on Windows (each mic once), else the first."""
+    import sounddevice as sd
+
+    want = "MME" if WIN else "Core Audio" if MAC else None
+    return next(
+        (i for i, h in enumerate(sd.query_hostapis()) if h["name"] == want), None
+    )
+
+
+def _mics() -> list[tuple[int, str]]:
+    import sounddevice as sd
+
+    api = _host_api()
+    return [
+        (i, d["name"])
+        for i, d in enumerate(sd.query_devices())
+        if d["max_input_channels"] > 0 and (api is None or d["hostapi"] == api)
+    ]
+
+
 def pick_mic(wanted: str) -> int | None:
     import sounddevice as sd
 
-    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
-    mics = [
-        (i, d["name"])
-        for i, d in enumerate(sd.query_devices())
-        if d["max_input_channels"] > 0 and d["hostapi"] == mme
-    ]
+    mics = _mics()
     if wanted:
         hit = next((i for i, n in mics if wanted.lower() in n.lower()), None)
         if hit is not None:
@@ -484,21 +546,12 @@ def pick_mic(wanted: str) -> int | None:
 
 
 def list_mics() -> list[str]:
-    import sounddevice as sd
-
-    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
-    return [
-        d["name"]
-        for d in sd.query_devices()
-        if d["max_input_channels"] > 0
-        and d["hostapi"] == mme
-        and not _VIRTUAL.search(d["name"])
-    ]
+    return [n for _i, n in _mics() if not _VIRTUAL.search(n)]
 
 
 # "Learn my voice" opens the voice setup in the window (recording there, never by ear:
 # by ear it learned Ultron's own prompts). The server answers it and "forget my voice".
-_LEARN = re.compile(r"\b(learn|train on|record|set up|remember) my voice\b", re.I)
+_LEARN = lang.LEARN
 
 
 class Ears:
@@ -509,11 +562,13 @@ class Ears:
     def _models(self):
         from faster_whisper import WhisperModel
 
-        # No ready-made offline "Ultron" detector exists, so a tiny Whisper model checks the
-        # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
-        wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
+        # No ready-made offline "Griot" detector exists, so a tiny multilingual Whisper model
+        # checks the first moment of every burst of speech, then a bigger one hears the rest.
+        wake = WhisperModel(
+            lang.WAKE_MODEL, device="cpu", compute_type="int8", cpu_threads=2
+        )
         stt = WhisperModel(
-            os.environ.get("ULTRON_DESKTOP_STT", "base.en"),
+            os.environ.get("ULTRON_DESKTOP_STT", lang.STT_MODEL),
             device="cpu",
             compute_type="int8",
         )
@@ -523,9 +578,9 @@ class Ears:
     def is_wake(wake, audio: np.ndarray) -> bool:
         segs, _ = wake.transcribe(
             audio,
-            language="en",
+            language=lang.LANGUAGE,
             beam_size=1,
-            hotwords="Ultron",
+            hotwords=lang.NAME,
             without_timestamps=True,
         )
         heard = " ".join(seg.text for seg in segs)
@@ -645,7 +700,7 @@ class Ears:
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
                 if wake_word:
-                    self.app.mouth.say("Yes, sir?")
+                    self.app.mouth.say(lang.READY)
                     self.app.conversing = True
                 return
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
@@ -654,7 +709,7 @@ class Ears:
         # ("bug boundary"). For more accuracy set ULTRON_DESKTOP_STT=small (about 4x slower on CPU).
         segs, _ = stt.transcribe(
             audio,
-            language="en",
+            language=lang.LANGUAGE,
             beam_size=5,
             vad_filter=True,
             initial_prompt=_STT_HINTS,
@@ -664,7 +719,7 @@ class Ears:
         log.info("Heard: %s", text[:200])
         if not text or _HALLUCINATION.match(text):
             if wake_word:
-                self.app.mouth.say("Yes, sir?")
+                self.app.mouth.say(lang.READY)
                 self.app.conversing = True
             return
         if not voice_id.is_owner(audio):
@@ -673,7 +728,7 @@ class Ears:
         if _LEARN.search(text):
             open_hud()
         if self.app.mouth.echo(text):
-            log.info("Ignored: Ultron's own voice")
+            log.info("Ignored: Griot's own voice")
             return
         if _STOP.match(text):
             self.app.mouth.stop()
@@ -897,25 +952,25 @@ class Widget:
 
 
 class UltronApp:
-    COLORS = {
-        "idle": (255, 40, 30),
-        "follow": (255, 90, 40),
-        "hearing": (255, 70, 50),
-        "thinking": (255, 150, 30),
-        "speaking": (255, 30, 20),
+    COLORS = {  # Griot's warm amber and gold
+        "idle": (232, 150, 40),
+        "follow": (245, 175, 60),
+        "hearing": (255, 190, 70),
+        "thinking": (255, 210, 110),
+        "speaking": (255, 165, 30),
         "paused": (110, 110, 110),
         "error": (180, 0, 200),
         "starting": (110, 110, 110),
     }
     TIPS = {
-        "idle": 'Ultron: say "Ultron"',
-        "follow": "Ultron: listening for your follow-up",
-        "hearing": "Ultron: hearing you",
-        "thinking": "Ultron: thinking",
-        "speaking": "Ultron: speaking",
-        "paused": "Ultron: microphone off",
-        "error": "Ultron: microphone problem (see desktop.log)",
-        "starting": "Ultron: starting up",
+        "idle": "Griot : dis « Griot »",
+        "follow": "Griot : j'attends ta suite",
+        "hearing": "Griot : je t'écoute",
+        "thinking": "Griot : je réfléchis",
+        "speaking": "Griot : je parle",
+        "paused": "Griot : micro coupé",
+        "error": "Griot : problème de micro (voir desktop.log)",
+        "starting": "Griot : démarrage",
     }
 
     def __init__(self):
@@ -960,7 +1015,7 @@ class UltronApp:
                     ):  # don't read out stale reminders
                         self.mouth.say(_persona(ev["text"]))
                         if self.icon is not None:
-                            self.icon.notify(ev["text"][:250], "Ultron")
+                            self.icon.notify(ev["text"][:250], lang.NAME)
             except Exception:
                 pass
             time.sleep(4)
@@ -995,31 +1050,38 @@ class UltronApp:
             )
             for n in list_mics()
         ]
+        widget = (
+            []
+            if MAC  # the floating orb is Windows-only for now
+            else [
+                Item(
+                    "Orbe flottant",
+                    lambda *_: self.toggle_widget(),
+                    checked=lambda _i: self.s.get("widget", True),
+                )
+            ]
+        )
         return pystray.Menu(
-            Item("Open Ultron", lambda *_: open_hud(), default=True),
+            Item("Ouvrir Griot", lambda *_: open_hud(), default=True),
+            *widget,
             Item(
-                "Floating widget",
-                lambda *_: self.toggle_widget(),
-                checked=lambda _i: self.s.get("widget", True),
-            ),
-            Item(
-                'Listening ("Ultron")',
+                "À l'écoute (« Griot »)",
                 self._toggle("listening"),
                 checked=lambda _i: self.s["listening"],
             ),
             Item(
-                "Private voice (offline, robotic)",
+                "Voix privée (hors ligne)",
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
             ),
-            Item("Microphone", pystray.Menu(*mics)),
+            Item("Micro", pystray.Menu(*mics)),
             Item(
-                "Start with Windows",
+                "Ouvrir à la connexion" if MAC else "Démarrer avec Windows",
                 lambda *_: set_autostart(not autostart_on()),
                 checked=lambda _i: autostart_on(),
             ),
             pystray.Menu.SEPARATOR,
-            Item("Quit Ultron", self.quit),
+            Item("Quitter Griot", self.quit),
         )
 
     def toggle_widget(self) -> None:
@@ -1039,18 +1101,22 @@ class UltronApp:
         self.set_state("idle")
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
-        self.mouth.say("Ultron online.")
+        self.mouth.say(lang.ONLINE)
 
     def run(self) -> None:
         import pystray
 
         self.icon = pystray.Icon(
-            "ultron",
+            "griot",
             self._image(self.COLORS["starting"]),
-            "Ultron: starting up",
+            self.TIPS["starting"],
             self.menu(),
         )
         threading.Thread(target=self._boot, daemon=True, name="ultron-boot").start()
+        if MAC:  # the menu bar icon must own the main thread on macOS
+            self.icon.run()
+            self.done = True
+            return
         self.icon.run_detached()  # tray runs in the background; the widget needs the main thread
         Widget(self).run()
 
@@ -1079,6 +1145,25 @@ def watchdog() -> None:
         time.sleep(3)
 
 
+_LOCK = None  # held for the life of the process
+
+
+def _single_instance() -> bool:
+    """True if no other Griot desktop app is running."""
+    global _LOCK
+    if WIN:
+        ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
+        return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    import fcntl
+
+    _LOCK = open(HOME_DIR / "desktop.lock", "w")  # noqa: SIM115 -- held until exit
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
 def main() -> None:
     HOME_DIR.mkdir(exist_ok=True)
     logging.basicConfig(
@@ -1091,16 +1176,16 @@ def main() -> None:
         watchdog()
         return
     # One copy only (a second one would answer every question twice).
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+    if not _single_instance():
         if "--open" in sys.argv:  # already running: the shortcut just opens the window
             open_hud()
             time.sleep(3)
         return
-    try:  # draw the orb at real pixels (sharp) instead of letting Windows stretch it
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        pass
+    if WIN:
+        try:  # draw the orb at real pixels (sharp) instead of letting Windows stretch it
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
     load_env()
     if "--open" in sys.argv:
         open_hud()
@@ -1114,18 +1199,18 @@ def main() -> None:
 if __name__ == "__main__":
     if "--check" in sys.argv:  # quick self-check, no mic or tray
         assert (
-            _WAKE_PREFIX.sub("", "Hey Ultron, what's the time?").strip()
-            == "what's the time?"
+            _WAKE_PREFIX.sub("", "Hé Griot, quelle heure est-il ?").strip()
+            == "quelle heure est-il ?"
         )
         assert (
-            _WAKE_PREFIX.match(" He Ultron")
-            and _WAKE_PREFIX.match("Altron.")
-            and not _WAKE_PREFIX.match("Ultraviolet light")
+            _WAKE_PREFIX.match(" Dis Griot")
+            and _WAKE_PREFIX.match("Grillot.")
+            and not _WAKE_PREFIX.match("Grille-pain")
         )
-        assert _HALLUCINATION.match("Thank you.") and not _HALLUCINATION.match(
-            "thank you for the help"
+        assert _HALLUCINATION.match("Merci.") and not _HALLUCINATION.match(
+            "merci pour ton aide"
         )
-        assert _STOP.match("stop") and not _STOP.match("stop the music")
+        assert _STOP.match("stop") and not _STOP.match("arrête la musique")
         print("mic:", pick_mic(""), list_mics())
         print("desktop checks ok")
     else:

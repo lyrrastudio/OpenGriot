@@ -1,4 +1,7 @@
-"""Ultron's voice: a deep Edge neural voice plus a metallic, layered effect.
+"""Griot's voice: a French Edge neural voice, with Open Ultron's optional metallic effect.
+
+Modified for OpenGriot: French voice by default, effect off by default (Griot
+sounds human and warm, not robotic). Set ULTRON_FX=1 to get Ultron's effect back.
 
 Used by the desktop app, the HUD (/v1/ultron/speak) and Telegram voice notes.
 ponytail: plain numpy/scipy filters (comb + doubling + ring mod), no DSP library.
@@ -15,22 +18,24 @@ import threading
 
 import numpy as np
 
-VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
-PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
-RATE = os.environ.get("ULTRON_RATE", "-6%")
+from ultron import griot_lang
+
+VOICE = os.environ.get("ULTRON_VOICE", griot_lang.EDGE_VOICE)
+PITCH = os.environ.get("ULTRON_PITCH", "-2Hz")
+RATE = os.environ.get("ULTRON_RATE", "+0%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", "hi-IN-MadhurNeural")
 
 
 def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
     """Metallic resonance + a second, slightly late voice + a faint digital buzz."""
-    from scipy.signal import butter, lfilter
-
-    k = float(os.environ.get("ULTRON_FX", "1")) if amount is None else amount
+    k = float(os.environ.get("ULTRON_FX", "0")) if amount is None else amount
     x = audio.mean(axis=1) if audio.ndim > 1 else audio
     x = x.astype(np.float32)
     if k <= 0:
         return x
+    from scipy.signal import butter, lfilter
+
     d = int(sr * 0.0085)  # ~118 Hz comb = hollow metal-mask ring
     a = np.zeros(d + 1)
     a[0], a[d] = 1.0, -0.5
@@ -67,6 +72,8 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
     import edge_tts
     import soundfile as sf
 
+    text = griot_lang.speakable(text)  # "gri-o", silent t
+
     async def grab() -> bytes:
         buf = b""
         async for chunk in edge_tts.Communicate(
@@ -98,15 +105,17 @@ if __name__ == "__main__":
 
     sr = 24000
     tone = np.sin(2 * np.pi * 220 * np.arange(sr) / sr).astype(np.float32) * 0.5
-    y = fx(tone, sr)
+    y = fx(tone, sr, 1)
     assert (
         y.shape == tone.shape and np.max(np.abs(y)) <= 0.91 and not np.allclose(y, tone)
     )
     assert np.allclose(fx(tone, sr, 0), tone)
-    print("ultron fx ok")
+    print("voice fx ok")
     if len(sys.argv) > 1:  # python -m ultron.ultron_voice out.wav "text"
         a, r = synth(
-            sys.argv[2] if len(sys.argv) > 2 else "I am Ultron. How can I help, sir?"
+            sys.argv[2]
+            if len(sys.argv) > 2
+            else "Je suis Griot. Que puis-je faire pour toi ?"
         )
         open(sys.argv[1], "wb").write(wav_bytes(a, r))
         print("wrote", sys.argv[1])
