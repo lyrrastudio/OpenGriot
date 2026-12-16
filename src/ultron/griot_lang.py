@@ -24,10 +24,12 @@ LANGUAGE = os.environ.get("GRIOT_LANGUAGE", "fr")
 WAKE_MODEL = os.environ.get("GRIOT_WAKE_MODEL", "tiny")
 STT_MODEL = os.environ.get("GRIOT_STT_MODEL", "small")
 
-# Spellings speech-to-text gives for "Griot" (French and English ears).
+# "Griot" is said "gri-o" in French: the t is silent. These are the spellings
+# speech-to-text gives for that sound (and for "gri-ott", in case).
 _GRIOT = (
-    r"(griots?|grillots?|gri[ -]?ot|gri[ -]?o|gris[ -]?(haut|o|eau|ot)|"
-    r"gr[ié]au|gr[ié]o|gr[ié]ot|grio|griaut|gryot|gree[ -]?oh|gree[ -]?o|griyo)"
+    r"(griots?|grillots?|gri[ -]?ot|gri[ -]?o|gris[ -]?(haut|o|eau|ot|os)|"
+    r"gr[ié]au[xs]?|gr[ié]o|gr[ié]ot|grio|griaut|gryot|gree[ -]?oh|gree[ -]?o|griyo|"
+    r"grillo|grilo|grieux|gri-eau|grizo)"
 )
 # Wake phrase: "Griot", "Hé Griot", "Dis Griot", "OK Griot"... at the start.
 WAKE_PREFIX = re.compile(
@@ -79,6 +81,16 @@ PERSONA = (
 )
 INTRO_Q = "Qui es-tu, et est-ce que NVIDIA t'a fabriqué ?"
 INTRO_A = "Je suis Griot, une intelligence artificielle créée par ton créateur."
+
+# Said out loud, "Griot" must sound "gri-o" (silent t). Some voices read the
+# t, so the voices are given the spelling "Grio".
+_SAY_NAME = re.compile(r"\bgriot\b", re.I)
+
+
+def speakable(text: str) -> str:
+    """Text for the voice: "Griot" spelled the way it is said ("gri-o")."""
+    return _SAY_NAME.sub(lambda m: "Grio" if m.group(0)[0].isupper() else "grio", text)
+
 
 # Voices. Edge neural voices need internet; the macOS voice works offline.
 EDGE_VOICE = os.environ.get("GRIOT_VOICE", "fr-FR-HenriNeural")

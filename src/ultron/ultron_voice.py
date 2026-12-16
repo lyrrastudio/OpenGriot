@@ -72,6 +72,8 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
     import edge_tts
     import soundfile as sf
 
+    text = griot_lang.speakable(text)  # "gri-o", silent t
+
     async def grab() -> bytes:
         buf = b""
         async for chunk in edge_tts.Communicate(
