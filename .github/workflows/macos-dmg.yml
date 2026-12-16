@@ -78,7 +78,10 @@ jobs:
           S=$!
           .venv/bin/python -m ultron.griot_window http://127.0.0.1:8765/ultron </dev/null &
           W=$!
-          sleep 30
+          for _ in $(seq 1 120); do
+            grep -q "page ready\|did not finish\|probe failed" ~/Library/Logs/OpenGriot/window.log 2>/dev/null && break
+            sleep 1
+          done
           kill -0 "$W" && echo "window ok"
           curl -sS -o /dev/null -w "spa answers %{http_code}\n" "http://127.0.0.1:8765/ultron?fenetre=1" || true
           kill "$W" "$S" || true
