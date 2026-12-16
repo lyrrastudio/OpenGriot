@@ -6,6 +6,18 @@ Dis « Griot », pose ta question, il te répond à voix haute. Il comprend le f
 
 > 🚧 **En construction.** Ce dépôt part du code d'[Open Ultron](https://github.com/codeWithNitish01/OpenUltron), en cours d'adaptation : français, macOS, installation en un clic et nouvelle interface. Le README d'origine est dans [`docs/OPENULTRON_README.md`](docs/OPENULTRON_README.md).
 
+## Installer sur ton Mac (aperçu)
+
+Pour les Mac à puce Apple (M1 à M4), macOS 13 ou plus récent.
+
+1. Télécharge **[OpenGriot.dmg](https://github.com/lyrrastudio/OpenGriot/releases/download/griot-preview/OpenGriot.dmg)**.
+2. Ouvre-le et glisse **OpenGriot** dans **Applications**.
+3. Ouvre OpenGriot depuis Applications. La première fois, macOS le bloque car l'app n'est pas encore signée par Apple : va dans **Réglages Système → Confidentialité et sécurité**, descends jusqu'à « OpenGriot a été bloqué » et clique **Ouvrir quand même**.
+4. Accepte l'accès au **micro**. Griot s'installe (quelques minutes la première fois, il faut internet), puis apparaît dans la barre des menus en haut de l'écran.
+5. Dis **« Griot, quelle heure est-il ? »**.
+
+Le cerveau hors ligne (environ 2 Go) se télécharge en arrière-plan ; une notification te prévient quand il est prêt. En cas de souci, le journal est dans `~/Library/Logs/OpenGriot/launcher.log`.
+
 ## Objectif
 
 | | |

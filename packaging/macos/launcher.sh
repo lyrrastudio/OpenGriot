@@ -1,0 +1,91 @@
+#!/bin/bash
+# OpenGriot.app launcher (Contents/MacOS/OpenGriot).
+#
+# The first time it runs, it installs Griot for this user, with no terminal and
+# no account: it copies the code out of the app, lets uv (bundled) download
+# Python and the libraries, starts the bundled Ollama and downloads a small local
+# model. Later starts take a few seconds. Then it runs the Griot desktop app
+# (menu bar icon, "Griot" wake word, voice in French).
+#
+# Everything lives in ~/Library/Application Support/OpenGriot. Logs go to
+# ~/Library/Logs/OpenGriot/launcher.log.
+
+set -u
+
+APP="$(cd "$(dirname "$0")/.." && pwd)"          # .../OpenGriot.app/Contents
+RES="$APP/Resources"
+VERSION="$(cat "$RES/app/VERSION" 2>/dev/null || echo dev)"
+SUPPORT="$HOME/Library/Application Support/OpenGriot"
+CODE="$SUPPORT/app"
+LOGS="$HOME/Library/Logs/OpenGriot"
+LOG="$LOGS/launcher.log"
+UV="$RES/bin/uv"
+OLLAMA="$RES/ollama/ollama"
+MODEL="${GRIOT_LOCAL_MODEL:-qwen3.5:2b}"
+EXTRAS=(--extra desktop --extra ultron-desktop)
+
+mkdir -p "$SUPPORT" "$LOGS" "$HOME/.openjarvis"
+exec >>"$LOG" 2>&1
+echo "=== $(date) OpenGriot $VERSION ==="
+
+notify() {  # a macOS notification; never blocks
+  /usr/bin/osascript -e "display notification \"$1\" with title \"Griot\"" >/dev/null 2>&1 || true
+}
+
+fail() {
+  echo "ERROR: $1"
+  /usr/bin/osascript -e "display alert \"Griot n'a pas pu démarrer\" message \"$1
+
+Le journal est dans ~/Library/Logs/OpenGriot/launcher.log\" as critical" >/dev/null 2>&1
+  exit 1
+}
+
+export UV_PYTHON_INSTALL_DIR="$SUPPORT/python"
+export UV_CACHE_DIR="$SUPPORT/uv-cache"
+export UV_NO_SYNC=1
+export GRIOT_PACKAGED=1
+export OLLAMA_HOST="127.0.0.1:11434"
+export OLLAMA_MODELS="$SUPPORT/models"
+export OMNIROUTE_LOCAL_FALLBACK="${OMNIROUTE_LOCAL_FALLBACK:-$MODEL}"
+export PATH="$RES/bin:$RES/ollama:/usr/bin:/bin:/usr/sbin:/sbin"
+
+# 1. Code: copy it out of the (read-only, signed) app when the version changes.
+if [ "$(cat "$CODE/VERSION" 2>/dev/null)" != "$VERSION" ] || [ ! -x "$CODE/.venv/bin/python" ]; then
+  notify "Installation de Griot. La première fois, ça prend quelques minutes."
+  mkdir -p "$CODE"
+  /usr/bin/rsync -a --delete --exclude ".venv" "$RES/app/" "$CODE/" || fail "Copie des fichiers impossible."
+  cd "$CODE" || fail "Dossier introuvable : $CODE"
+  SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION" \
+    "$UV" sync --frozen --no-dev --python 3.12 "${EXTRAS[@]}" || fail "Installation des composants impossible. Vérifie ta connexion internet."
+  notify "Griot est installé."
+fi
+cd "$CODE" || fail "Dossier introuvable : $CODE"
+
+# 2. Settings for the local brain (only written once; the user can change them).
+CONFIG="$HOME/.openjarvis/config.toml"
+if [ ! -f "$CONFIG" ]; then
+  cat >"$CONFIG" <<EOF
+[engine]
+default = "ollama"
+
+[intelligence]
+default_model = "$MODEL"
+EOF
+fi
+
+# 3. Ollama: the bundled one, unless one is already running.
+if ! /usr/bin/curl -s -m 2 "http://$OLLAMA_HOST/api/version" >/dev/null; then
+  "$OLLAMA" serve >>"$LOGS/ollama.log" 2>&1 &
+  for _ in $(seq 1 30); do
+    /usr/bin/curl -s -m 2 "http://$OLLAMA_HOST/api/version" >/dev/null && break
+    sleep 1
+  done
+fi
+if ! "$OLLAMA" list 2>/dev/null | /usr/bin/grep -q "^${MODEL%%:*}"; then
+  notify "Je télécharge mon cerveau hors ligne (environ 2 Go). Je te préviens quand c'est fini."
+  ( "$OLLAMA" pull "$MODEL" >>"$LOGS/ollama.log" 2>&1 \
+      && notify "Mon cerveau hors ligne est prêt." ) &
+fi
+
+# 4. Griot itself. It stays in the menu bar; quitting it there ends this script.
+exec "$CODE/.venv/bin/python" -m ultron.ultron_desktop --open
