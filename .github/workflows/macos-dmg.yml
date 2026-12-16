@@ -60,7 +60,13 @@ jobs:
           SETUPTOOLS_SCM_PRETEND_VERSION="${{ steps.v.outputs.version }}" \
             "$GITHUB_WORKSPACE/$APP/Resources/bin/uv" sync --frozen --no-dev --python 3.12 \
             --extra desktop --extra ultron-desktop
-          .venv/bin/python -c "import ultron.ultron_desktop, faster_whisper, sounddevice, pystray, edge_tts, onnxruntime; print('imports ok')"
+          .venv/bin/python -c "import ultron.ultron_desktop, ultron.griot_window, webview, faster_whisper, sounddevice, pystray, edge_tts, onnxruntime; print('imports ok')"
+          # Griot's own window must open and stay up (no browser tab).
+          .venv/bin/python -m ultron.griot_window http://127.0.0.1:9/ultron </dev/null &
+          W=$!
+          sleep 10
+          kill -0 "$W" && echo "window ok"
+          kill "$W"
 
       - uses: actions/upload-artifact@v7
         with:

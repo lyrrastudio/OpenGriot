@@ -783,6 +783,34 @@ EDGE = next(
 )
 
 
+_WINDOW: subprocess.Popen | None = None
+
+
+def _griot_window(url: str) -> bool:
+    """OpenGriot: show the HUD in Griot's own macOS window (ultron.griot_window).
+
+    Reuses the open window; False when it can't start, so the caller falls back
+    to the browser.
+    """
+    global _WINDOW
+    if _WINDOW is not None and _WINDOW.poll() is None:
+        try:
+            _WINDOW.stdin.write(b"show\n")
+            _WINDOW.stdin.flush()
+            return True
+        except OSError:
+            pass
+    try:
+        _WINDOW = subprocess.Popen(
+            [sys.executable, "-m", "ultron.griot_window", url],
+            stdin=subprocess.PIPE,
+        )
+    except OSError:
+        return False
+    time.sleep(2.5)
+    return _WINDOW.poll() is None or _WINDOW.returncode == 0
+
+
 def open_hud() -> None:
     """Open the HUD in its own app window (no tabs, no address bar) once the web server is up."""
 
@@ -803,6 +831,9 @@ def open_hud() -> None:
                 if _port_open(HUD_PORT):
                     break
                 time.sleep(1)
+        if MAC and _griot_window(url):
+            return
+        if PACKAGED:
             webbrowser.open(url)
             return
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)

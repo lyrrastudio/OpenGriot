@@ -18,6 +18,8 @@ import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, 
  */
 
 const REPO = 'github.com/lyrrastudio/OpenGriot';
+// Opened in Griot's own Mac window (ultron.griot_window): nothing to exit to.
+const IN_WINDOW = new URLSearchParams(window.location.search).has('fenetre');
 // OpenGriot derives from Open Ultron by Nitish (Apache 2.0); credit kept in the settings.
 const UPSTREAM = 'github.com/codeWithNitish01/OpenUltron';
 
@@ -973,7 +975,7 @@ export function UltronPage() {
       } else if (e.key === 'Escape') {
         if (showSettings) setShowSettings(false);
         else if (actions) setActions(null);
-        else {
+        else if (!IN_WINDOW) {
           shutdown();
           navigate('/');
         }
@@ -1187,17 +1189,19 @@ export function UltronPage() {
           <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Réglages" title="Réglages">
             <Settings2 size={18} />
           </button>
-          <button
-            className="jv-icon"
-            onClick={() => {
-              shutdown();
-              navigate('/');
-            }}
-            aria-label="Quitter le mode vocal (Échap)"
-            title="Quitter"
-          >
-            <X size={18} />
-          </button>
+          {!IN_WINDOW && (
+            <button
+              className="jv-icon"
+              onClick={() => {
+                shutdown();
+                navigate('/');
+              }}
+              aria-label="Quitter le mode vocal (Échap)"
+              title="Quitter"
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
       </header>
 
