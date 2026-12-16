@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 TITLE = "Griot"
@@ -53,30 +54,37 @@ def _log(msg: str) -> None:
         pass
 
 
+def wait_for_server(url: str, seconds: int = 300) -> bool:
+    """True once the page answers. WKWebView never shows a page whose first load
+    failed (pywebview only attaches the view after a load finishes): the window
+    would stay black, so open it only when the server is up."""
+    for _ in range(seconds):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310 -- local URL
+                if r.status == 200:
+                    return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    return False
+
+
 def watch(window, url: str) -> None:
-    """Reload while the server is still starting; log what the page shows."""
+    """Log what the page shows (for ~/Library/Logs/OpenGriot/window.log)."""
     _log(f"open {url}")
-    for attempt in range(90):
-        time.sleep(2)
+    if not window.events.loaded.wait(60):
+        _log("page did not finish loading in 60 s")
+        return
+    for _ in range(3):
+        time.sleep(4)
         try:
             state = window.evaluate_js(PROBE)
-        except Exception as e:  # window closed or not ready
+        except Exception as e:
             state = f"probe failed: {e}"
-        if attempt in (2, 10) or attempt % 15 == 0:
-            _log(f"page {state}")
-        if (
-            isinstance(state, str)
-            and '"root":0' not in state
-            and "probe failed" not in state
-        ):
-            _log(f"page ready {state}")
+        _log(f"page {state}")
+        if isinstance(state, str) and '"root":0' not in state:
+            _log("page ready")
             return
-        if attempt % 3 == 2:  # nothing drawn yet: the server may not be up, try again
-            try:
-                window.load_url(url)
-            except Exception:
-                return
-    _log("page still empty after 3 minutes")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -85,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     url += ("&" if "?" in url else "?") + "fenetre=1"  # the HUD hides its exit button
     import webview  # type: ignore[import-not-found]
 
+    if not wait_for_server(url):
+        _log(f"server never answered at {url}")
     _brand_app()
     STORAGE.mkdir(parents=True, exist_ok=True)
     window = webview.create_window(

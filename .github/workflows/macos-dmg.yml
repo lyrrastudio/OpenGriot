@@ -78,7 +78,7 @@ jobs:
           S=$!
           .venv/bin/python -m ultron.griot_window http://127.0.0.1:8765/ultron </dev/null &
           W=$!
-          sleep 25
+          sleep 30
           kill -0 "$W" && echo "window ok"
           kill "$W" "$S" || true
           cat ~/Library/Logs/OpenGriot/window.log
