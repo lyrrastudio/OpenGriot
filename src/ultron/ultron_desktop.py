@@ -58,6 +58,8 @@ NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 MAC = sys.platform == "darwin"
 WIN = sys.platform == "win32"
+# Set by the OpenGriot.app launcher: the server serves the built HUD itself (no Node.js).
+PACKAGED = os.environ.get("GRIOT_PACKAGED") == "1"
 LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.opengriot.desktop.plist"
 
 log = logging.getLogger("ultron.desktop")
@@ -193,6 +195,25 @@ def ensure_services() -> None:
         )
     port = _api_port()
     API = f"http://127.0.0.1:{port}"
+    if PACKAGED:  # one server for the API and the built HUD
+        HUD_PORT = port
+        HUD = f"{API}/ultron"
+        if not _port_open(port):
+            log.info("Starting Griot server")
+            _CHILDREN.append(
+                subprocess.Popen(
+                    [str(_venv_bin("ultron")), "serve", "--port", str(port)],
+                    cwd=ROOT,
+                    stdout=out,
+                    stderr=out,
+                )
+            )
+        for _ in range(300):  # the first start loads models; give it time
+            if _port_open(port):
+                return
+            time.sleep(1)
+        log.warning("Server did not come up in time")
+        return
     HUD_PORT = _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
     HUD = f"http://localhost:{HUD_PORT}/ultron"
     if (port, HUD_PORT) != (8000, 5173):
@@ -250,13 +271,20 @@ def stop_services() -> None:
 def _launch_agent() -> str:
     """A macOS login item: starts Griot in the background when you log in."""
     py = _venv_bin("python")
+    if PACKAGED:  # start the app itself, so its launcher checks for updates
+        args = "<string>/usr/bin/open</string><string>-a</string><string>OpenGriot</string>"
+    else:
+        args = (
+            f"<string>{py}</string><string>-m</string>"
+            "<string>ultron.ultron_desktop</string>"
+        )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.opengriot.desktop</string>
   <key>ProgramArguments</key>
-  <array><string>{py}</string><string>-m</string><string>ultron.ultron_desktop</string></array>
+  <array>{args}</array>
   <key>WorkingDirectory</key><string>{ROOT}</string>
   <key>RunAtLoad</key><true/>
 </dict>
@@ -762,7 +790,7 @@ def open_hud() -> None:
         # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
         # the default port, so check the page itself, not just that the port is open.
         url = HUD
-        for _ in range(120):
+        for _ in range(0 if PACKAGED else 120):
             env = os.environ.get("ULTRON_HUD_PORT", "")
             ports = [int(env)] if env.isdigit() else range(5173, 5183)
             port = next((p for p in ports if _is_hud(p)), None)
@@ -770,6 +798,13 @@ def open_hud() -> None:
                 url = f"http://localhost:{port}/ultron"
                 break
             time.sleep(1)
+        if PACKAGED:
+            for _ in range(300):
+                if _port_open(HUD_PORT):
+                    break
+                time.sleep(1)
+            webbrowser.open(url)
+            return
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
             subprocess.Popen(
                 [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep
