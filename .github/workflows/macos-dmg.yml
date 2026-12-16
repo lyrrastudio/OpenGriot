@@ -80,6 +80,7 @@ jobs:
           W=$!
           sleep 30
           kill -0 "$W" && echo "window ok"
+          curl -sS -o /dev/null -w "spa answers %{http_code}\n" "http://127.0.0.1:8765/ultron?fenetre=1" || true
           kill "$W" "$S" || true
           cat ~/Library/Logs/OpenGriot/window.log
           grep -q "page ready" ~/Library/Logs/OpenGriot/window.log

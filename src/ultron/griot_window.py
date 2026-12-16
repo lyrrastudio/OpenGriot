@@ -58,14 +58,22 @@ def wait_for_server(url: str, seconds: int = 300) -> bool:
     """True once the page answers. WKWebView never shows a page whose first load
     failed (pywebview only attaches the view after a load finishes): the window
     would stay black, so open it only when the server is up."""
-    for _ in range(seconds):
+    _log(f"waiting for {url}")
+    err = ""
+    for i in range(seconds):
         try:
-            with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310 -- local URL
+            # never through a proxy: the page is on this Mac
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(url, timeout=2) as r:
                 if r.status == 200:
                     return True
-        except (OSError, ValueError):
-            pass
+                err = f"HTTP {r.status}"
+        except (OSError, ValueError) as e:
+            err = str(e)
+        if i in (5, 30, 120):
+            _log(f"still waiting ({err})")
         time.sleep(1)
+    _log(f"gave up waiting ({err})")
     return False
 
 
