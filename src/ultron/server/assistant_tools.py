@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -421,8 +422,8 @@ def read_screen(question: str) -> str:
             "messages": [
                 {
                     "role": "user",
-                    "content": (question or "Describe what is on this screen.")
-                    + " Answer briefly in plain English.",
+                    "content": (question or "Décris ce qu'il y a sur cet écran.")
+                    + " Réponds brièvement, en français simple.",
                     "images": [base64.b64encode(buf.getvalue()).decode()],
                 }
             ],
@@ -468,6 +469,14 @@ _SECRET_FILE = re.compile(
     re.I,
 )
 _RISKY_EXT = {
+    # OpenGriot: macOS programs and installers
+    ".app",
+    ".command",
+    ".sh",
+    ".pkg",
+    ".dmg",
+    ".scpt",
+    ".workflow",
     ".exe",
     ".msi",
     ".bat",
@@ -567,11 +576,20 @@ def _clipboard() -> str:
 
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:
+    if (
+        sys.platform == "darwin"
+    ):  # OpenGriot: media, brightness, lock and power on a Mac
+        from ultron.server import mac_control
+
+        out = mac_control.run(name, args, said)
+        if out is not None:
+            return out
     if name == "remember":
         fact = re.sub(r"\s+", " ", str(args.get("fact", ""))).strip()[:300]
         if not _asked(
             said,
-            r"\b(remember|don'?t forget|note (that|down)|keep in mind|yaad rakh|save (this|that))\b",
+            r"\b(remember|don'?t forget|note (that|down)|keep in mind|yaad rakh|save (this|that)|"
+            r"souviens|retiens|n'oublie pas|note|m[ée]morise|garde en t[eê]te)\b",
         ):
             return "Only save memories when the user explicitly asks you to remember something."
         if not fact:
@@ -590,7 +608,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "forget":
         words = str(args.get("fact", "")).strip()
-        if not words or not _asked(said, r"\b(forget|delete|remove|erase|bhool)\b"):
+        if not words or not _asked(
+            said, r"\b(forget|delete|remove|erase|bhool|oublie|supprime|efface)\b"
+        ):
             return "Only forget things when the user asks."
         with _lock, db() as con:
             n = con.execute(
@@ -604,7 +624,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "set_reminder":
         text = str(args.get("text", "")).strip()[:200]
         if not _asked(
-            said, r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me)\b"
+            said,
+            r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me|"
+            r"rappelle|rappel|r[ée]veille|alarme|pr[ée]viens|alerte)",
         ):
             return "Only set reminders the user asked for."
         when = _parse_when(args.get("at"), args.get("in_minutes"))
@@ -700,7 +722,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "read_screen":
         if not _asked(
             said,
-            r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b",
+            r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b"
+            r"|[ée]cran|fen[eê]tre|je regarde|qu'est-ce que c'est",
         ):
             return "Only look at the screen when the user asks about their screen."
         # The local model's answer goes straight to the user; the cloud model never sees it.
@@ -794,13 +817,25 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "action": "open_file",
                 "args": {"path": str(p)},
             }
-        os.startfile(str(p))  # noqa: S606 -- a non-executable file the user searched for
+        if sys.platform == "darwin":
+            from ultron.server import mac_control
+
+            mac_control.open_path(str(p))
+        else:
+            os.startfile(str(p))  # noqa: S606 -- a non-executable file the user searched for
         return f"Opened {p.name}."
 
     if name == "read_clipboard":
-        if not _asked(said, r"\b(clipboard|copied|copy|paste)\b"):
+        if not _asked(
+            said, r"\b(clipboard|copied|copy|paste)\b|presse-papiers?|copi[ée]|coll"
+        ):
             return "Only read the clipboard when the user asks about what they copied."
-        text = _clipboard()[:4000]
+        if sys.platform == "darwin":
+            from ultron.server import mac_control
+
+            text = mac_control.clipboard()[:4000]
+        else:
+            text = _clipboard()[:4000]
         return _untrusted("the clipboard", text or "(the clipboard has no text)")
 
     if name == "lock_pc":
@@ -827,6 +862,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 def execute(action: str, args: dict[str, Any]) -> str:
     """Run an action the user approved."""
+    if sys.platform == "darwin" and action in ("power", "open_file"):
+        from ultron.server import mac_control
+
+        return mac_control.execute(action, args) or f"Unknown action {action}"
     if action == "open_file":
         os.startfile(args["path"])  # noqa: S606 -- approved by the user
         return f"Opened {Path(args['path']).name}."
