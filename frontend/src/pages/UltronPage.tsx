@@ -25,7 +25,7 @@ type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
-  griot: { label: 'Ambre Griot', c: '#ffa630' },
+  griot: { label: 'Ambre Griot', c: '#ffb02e' },
   ultron: { label: 'Rouge', c: '#ff2a1f' },
   neon: { label: 'Bleu néon', c: '#2f9bff' },
   arc: { label: 'Cyan', c: '#3ee6ff' },
@@ -168,9 +168,6 @@ function cleanForSpeech(text: string, creator = ''): string {
     // Creator name is applied here, on this PC only; the cloud model never sees it.
     .replace(/\b(created |made |built )?by (your|my|the user's) creator\b/gi, by)
     .replace(/\bbuilt on (Ultron|Griot)\b/gi, by)
-    // Griot is said « gri-o » (silent t): spell it so French voices say it right.
-    .replace(/\bGriot\b/g, 'Grio')
-    .replace(/\bgriot\b/g, 'grio')
     .replace(/[*_#`>~]/g, '')
     .replace(/\[(.*?)\]\(.*?\)/g, '$1')
     .replace(/\s+/g, ' ')
@@ -370,16 +367,6 @@ export function UltronPage() {
     }, 700);
     return () => { clearInterval(fast); clearInterval(slow); };
   }, [look, humanoidOrigin]);
-  // Which side panels are folded away, remembered between visits.
-  const [folded, setFolded] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem('ultron.folded') || '{}'); } catch { return {}; }
-  });
-  const fold = (k: string) => setFolded((f) => {
-    const next = { ...f, [k]: !f[k] };
-    try { localStorage.setItem('ultron.folded', JSON.stringify(next)); } catch { /* not saved */ }
-    return next;
-  });
-
   const go = useCallback((p: Phase) => {
     phaseRef.current = p;
     setPhase(p);
@@ -610,7 +597,8 @@ export function UltronPage() {
     (text: string, runId: number) =>
       new Promise<void>((resolve) => {
         if (runId !== runIdRef.current) return resolve();
-        const u = new SpeechSynthesisUtterance(text);
+        // Griot is said « gri-o » (silent t): spell it so French voices say it right.
+        const u = new SpeechSynthesisUtterance(text.replace(/\bGriot\b/g, 'Grio').replace(/\bgriot\b/g, 'grio'));
         const s = settingsRef.current;
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
@@ -1140,8 +1128,23 @@ export function UltronPage() {
     speaking: 'Je parle',
   }[phase];
 
+  const talk = log.filter((l) => l.role !== 'system');
+  const hello = (() => {
+    const h = now.getHours();
+    const who = settings.callMe ? ` ${settings.callMe}` : '';
+    return `${h < 5 || h >= 18 ? 'Bonsoir' : 'Bonjour'}${who}`;
+  })();
+  const ask = (q: string) => {
+    interrupt();
+    void stopRecorder();
+    void respond(q);
+  };
+
   return (
-    <div className={`jv jv-${phase} jv-look-${look}`} style={{ '--acc': accent } as React.CSSProperties}>
+    <div
+      className={`jv jv-${phase} jv-look-${look} ${talk.length ? 'jv-chat' : 'jv-home'}`}
+      style={{ '--acc': accent } as React.CSSProperties}
+    >
       {look === 'humanoid' && (
         <div className="jv-humanoid" aria-hidden>
           <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Griot humanoïde" tabIndex={-1}
@@ -1150,31 +1153,29 @@ export function UltronPage() {
         </div>
       )}
       <style>{CSS}</style>
-      <div className="jv-grid" aria-hidden />
+      <div className="jv-paper" aria-hidden />
       {/* Credit on every launch and in every screen recording */}
       <div className="jv-splash" aria-hidden>
-        <div className="jv-brand">G·R·I·O·T</div>
-        <div className="jv-sub">OpenGriot · Lyrra Studio</div>
-        <div className="jv-sub jv-url">{REPO}</div>
+        <div className="jv-mark">griot<i /></div>
+        <div className="jv-url">OpenGriot · {REPO}</div>
       </div>
 
       <header className="jv-top">
-        <div>
-          <div className="jv-brand">G·R·I·O·T</div>
-          <div className="jv-sub">Ton assistant vocal · en ligne</div>
-          <a className="jv-credit" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer">
-            OpenGriot · {REPO}
-          </a>
+        <a className="jv-mark jv-mark-sm" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer" title={`OpenGriot · ${REPO}`}>
+          griot<i />
+        </a>
+        <div className="jv-chips" aria-label="État du système">
+          <span className="jv-chip" title="Cerveau">{settings.model === 'ultron-free' ? 'Cloud' : 'Local'}</span>
+          <span className="jv-chip" title="Oreilles">{settings.ears === 'browser' ? settings.lang : 'Whisper'}</span>
+          <span className="jv-chip jv-chip-time" aria-label="Heure">
+            {now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+          </span>
         </div>
         <div className="jv-top-right">
-          <div className="jv-clock" aria-label="Heure">
-            <span>{now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
-            <small>{now.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })}</small>
-          </div>
           <button className="jv-icon" onClick={openActions} aria-label="Journal" title="Tout ce que Griot a fait">
             <History size={18} />
           </button>
-          <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Réglages">
+          <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Réglages" title="Réglages">
             <Settings2 size={18} />
           </button>
           <button
@@ -1184,6 +1185,7 @@ export function UltronPage() {
               navigate('/');
             }}
             aria-label="Quitter le mode vocal (Échap)"
+            title="Quitter"
           >
             <X size={18} />
           </button>
@@ -1191,80 +1193,75 @@ export function UltronPage() {
       </header>
 
       <main className="jv-stage">
-        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Conversation">
-          <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-            <h2>Conversation</h2><span aria-hidden>{folded.log ? '▸' : '▾'}</span>
-          </button>
-          <div ref={logRef} className="jv-log-body" aria-live="polite" hidden={folded.log}>
-            {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Appuie sur Espace ou touche le cœur, puis parle. Tu peux aussi écrire en bas.</p>}
-            {log.map((l, i) => l.role !== 'system' && (
-              <p key={i} className={`jv-line jv-${l.role}`}>
-                <b>{l.role === 'user' ? 'Toi' : l.role === 'ultron' ? 'Griot' : 'Système'}</b>
-                {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
-              </p>
-            ))}
-          </div>
-        </aside>
-
-        <div className="jv-core-wrap">
+        <section className="jv-hero">
           <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Écouter' : phase === 'listening' ? 'Arrêter d’écouter' : 'Interrompre'}>
+            <span className="jv-halo" aria-hidden />
+            <span className="jv-disc" aria-hidden>
+              {/* remounted when the orb style changes: a canvas keeps its first context type */}
+              <canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />
+            </span>
             <svg viewBox="0 0 400 400" className="jv-rings" aria-hidden>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="9" strokeDasharray="1.4 5.3" opacity=".55" /></g>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="16" strokeDasharray="2.5 98" /></g>
-              <g className="r2"><circle cx="200" cy="200" r="172" strokeWidth="2.5" strokeDasharray="290 70" /></g>
-              <g className="r3"><circle cx="200" cy="200" r="156" strokeWidth="7" strokeDasharray="38 13" opacity=".3" /></g>
-              <g className="r4"><circle cx="200" cy="200" r="140" strokeWidth="1.5" strokeDasharray="210 230" /></g>
-              <g className="r5"><circle cx="200" cy="200" r="124" strokeWidth="3" strokeDasharray="60 120" opacity=".8" /></g>
-              <circle cx="200" cy="200" r="112" strokeWidth="1" opacity=".5" />
-              <g className="jv-spin"><circle cx="200" cy="200" r="132" strokeWidth="4" strokeDasharray="90 740" /></g>
+              <g className="r1"><circle cx="200" cy="200" r="196" strokeWidth="1.5" strokeDasharray="2 10" /></g>
+              <g className="r2"><circle cx="200" cy="200" r="186" strokeWidth="2.5" strokeDasharray="120 60 8 60" /></g>
+              <g className="jv-spin"><circle cx="200" cy="200" r="186" strokeWidth="3" strokeDasharray="60 1100" /></g>
             </svg>
-            {/* remounted when the orb style changes: a canvas keeps its first context type */}
-            <canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />
           </button>
           <div className="jv-status" role="status">
             <span className="jv-dot" />
             {statusText}
           </div>
-          <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
-        </div>
-
-        <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="État du système">
-          <button className="jv-fold" onClick={() => fold('sys')} aria-expanded={!folded.sys}>
-            <h2>Système</h2><span aria-hidden>{folded.sys ? '▸' : '▾'}</span>
-          </button>
-          <div hidden={folded.sys}>
-          <dl>
-            <dt>Cerveau</dt>
-            <dd>{settings.model === 'ultron-free' ? 'Cloud · secours local' : 'Local uniquement'}</dd>
-            <dt>Oreilles</dt>
-            <dd>{settings.ears === 'browser' ? `Navigateur · ${settings.lang}` : 'Whisper · local'}</dd>
-            <dt>Voix</dt>
-            <dd>{settings.engine === 'ultron' ? 'Griot' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Navigateur' : `Kokoro · ${settings.kokoroVoice}`}</dd>
-          </dl>
-          {bounty.active && (
-            <>
-              <h2 className="jv-sub-h">Bug bounty · {bounty.active}</h2>
-              <div className="jv-sev-row">
-                {(['critical', 'high', 'medium', 'low', 'info'] as const)
-                  .filter((s) => bounty.counts?.[s])
-                  .map((s) => (
-                    <span key={s} className={`jv-sev jv-sev-${s}`}>{bounty.counts![s]} {s}</span>
-                  ))}
-                {!bounty.findings?.length && <span className="jv-hint">No findings yet</span>}
-              </div>
-              <ul className="jv-finds">
-                {(bounty.findings ?? []).slice(0, 8).map((f, i) => (
-                  <li key={i} className="jv-find">
-                    <span className={`jv-sev-dot jv-sev-${f.severity}`} aria-label={f.severity} />
-                    <span className="jv-find-title">{f.title}</span>
-                    <span className="jv-find-target">{f.target}</span>
-                  </li>
+          <p className="jv-live" aria-live="polite">{heardLive && `« ${heardLive} »`}</p>
+          {!talk.length && (
+            <div className="jv-welcome">
+              <h1>{hello}.</h1>
+              <p>
+                Dis <b>« Griot »</b> ou touche le cercle, puis parle.
+                <br />
+                Tu peux aussi écrire en bas.
+              </p>
+              <div className="jv-suggest">
+                {['Quelle heure est-il ?', 'Quel temps fait-il aujourd’hui ?', 'Raconte-moi une histoire courte', 'Qu’est-ce que tu sais faire ?'].map((q) => (
+                  <button key={q} onClick={() => ask(q)}>{q}</button>
                 ))}
-              </ul>
-            </>
+              </div>
+            </div>
           )}
-          </div>
-        </aside>
+        </section>
+
+        {talk.length > 0 && (
+          <section ref={logRef} className="jv-thread" aria-label="Conversation" aria-live="polite">
+            {talk.map((l, i) => (
+              <div key={i} className={`jv-msg jv-${l.role}`}>
+                <span className="jv-who">{l.role === 'user' ? 'Toi' : 'Griot'}</span>
+                <p>{l.text || <span className="jv-dots" aria-label="Je réfléchis">• • •</span>}</p>
+              </div>
+            ))}
+          </section>
+        )}
+        {!talk.length && <div ref={logRef} hidden />}
+
+        {bounty.active && (
+          <aside className="jv-card jv-bounty" aria-label="Bug bounty">
+            <h2>Bug bounty · {bounty.active}</h2>
+            <div className="jv-sev-row">
+              {(['critical', 'high', 'medium', 'low', 'info'] as const)
+                .filter((s) => bounty.counts?.[s])
+                .map((s) => (
+                  <span key={s} className={`jv-sev jv-sev-${s}`}>{bounty.counts![s]} {s}</span>
+                ))}
+              {!bounty.findings?.length && <span className="jv-hint">Rien trouvé pour l’instant</span>}
+            </div>
+            <ul className="jv-finds">
+              {(bounty.findings ?? []).slice(0, 8).map((f, i) => (
+                <li key={i} className="jv-find">
+                  <span className={`jv-sev-dot jv-sev-${f.severity}`} aria-label={f.severity} />
+                  <span className="jv-find-title">{f.title}</span>
+                  <span className="jv-find-target">{f.target}</span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
       </main>
 
       <form className="jv-bar" onSubmit={sendTyped}>
@@ -1272,8 +1269,8 @@ export function UltronPage() {
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message pour Griot</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Écris une demande…" autoComplete="off" />
-        <button type="submit" className="jv-icon" aria-label="Envoyer" disabled={!draft.trim()}>
+        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Écris à Griot…" autoComplete="off" />
+        <button type="submit" className="jv-send" aria-label="Envoyer" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
       </form>
@@ -1400,7 +1397,7 @@ export function UltronPage() {
                     ))}
                 </select>
               </label>
-            ) : (
+            ) : settings.engine === 'kokoro' && (
               <label>
                 Voix
                 <select value={settings.kokoroVoice} onChange={(e) => update({ kokoroVoice: e.target.value })}>
@@ -1493,172 +1490,187 @@ export function UltronPage() {
   );
 }
 
+/* OpenGriot look: warm paper, one glowing "sun" to talk to, a chat thread. */
 const CSS = `
-.jv{--bg:#080604;--panel:rgba(20,14,6,.42);--line:color-mix(in srgb,var(--acc) 28%,transparent);--text:#fff3e0;--muted:#c9ab84;
-  position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
-  background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 14%,#171006) 0%,var(--bg) 55%,#000 100%);
-  font:15px/1.5 -apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.jv{--bg:#f6f0e6;--surface:#fffdf8;--ink:#2a2017;--muted:#857360;--line:rgba(60,40,20,.11);
+  --acc-ink:color-mix(in srgb,var(--acc) 62%,#3a1f05);--acc-soft:color-mix(in srgb,var(--acc) 16%,#fffdf8);
+  --shadow:0 1px 2px rgba(60,35,10,.06),0 8px 28px rgba(60,35,10,.08);
+  --serif:"New York","Iowan Old Style",ui-serif,Georgia,serif;
+  position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--ink);background:var(--bg);
+  font:15px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .jv *{box-sizing:border-box}
-.jv-grid{position:absolute;inset:0;pointer-events:none;
-  background-image:linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
-  background-size:56px 56px;mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%)}
-.jv-credit{display:block;margin-top:6px;font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;color:var(--muted);text-decoration:none;opacity:.8}
-.jv-credit:hover{color:var(--acc);opacity:1}
-.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--bg);pointer-events:none;animation:jv-splash 2.6s ease forwards}
-.jv-splash .jv-brand{font-size:34px}
-.jv-splash .jv-url{text-transform:none;letter-spacing:.1em}
-@keyframes jv-splash{0%,75%{opacity:1}100%{opacity:0;visibility:hidden}}
+.jv-paper{position:absolute;inset:0;pointer-events:none;
+  background:
+    radial-gradient(60vmax 45vmax at 50% 30%,color-mix(in srgb,var(--acc) 20%,transparent),transparent 70%),
+    radial-gradient(40vmax 30vmax at 100% 100%,color-mix(in srgb,var(--acc) 8%,transparent),transparent 70%),
+    repeating-radial-gradient(circle at 50% 30%,transparent 0 46px,rgba(120,80,30,.035) 46px 47px)}
+.jv-mark{font:600 26px/1 var(--serif);letter-spacing:-.01em;color:var(--ink);text-decoration:none;display:inline-flex;align-items:flex-end}
+.jv-mark i{display:inline-block;width:.26em;height:.26em;margin:0 0 .12em .08em;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);pointer-events:none;animation:jv-splash 2.2s ease forwards}
+.jv-splash .jv-mark{font-size:64px}
+.jv-url{font-size:12px;color:var(--muted);letter-spacing:.04em}
+@keyframes jv-splash{0%,70%{opacity:1}100%{opacity:0;visibility:hidden}}
 @media (prefers-reduced-motion:reduce){.jv-splash{display:none}}
-.jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:18px 24px}
-.jv-brand{font:600 20px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.42em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-sub{margin-top:6px;font:12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-.jv-top-right{display:flex;align-items:center;gap:10px}
-.jv-clock{display:flex;flex-direction:column;align-items:flex-end;margin-right:8px;font-family:"Cascadia Mono",Consolas,monospace}
-.jv-clock span{font-size:22px;letter-spacing:.06em}
-.jv-clock small{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.15em}
-.jv-icon{display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--text);cursor:pointer;transition:background .2s,border-color .2s}
-.jv-icon:hover:not(:disabled){background:color-mix(in srgb,var(--acc) 14%,transparent);border-color:var(--acc)}
+.jv-top{position:relative;z-index:2;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:16px 22px}
+.jv-chips{display:flex;gap:6px}
+.jv-chip{padding:5px 11px;border-radius:999px;background:rgba(255,253,248,.7);border:1px solid var(--line);font-size:12px;color:var(--muted);backdrop-filter:blur(8px)}
+.jv-chip-time{color:var(--ink);font-variant-numeric:tabular-nums}
+.jv-top-right{display:flex;justify-content:flex-end;gap:8px}
+.jv-icon{display:grid;place-items:center;width:40px;height:40px;border:1px solid var(--line);border-radius:50%;background:rgba(255,253,248,.75);color:var(--ink);cursor:pointer;transition:background .2s,transform .2s,box-shadow .2s;backdrop-filter:blur(8px)}
+.jv-icon:hover:not(:disabled){background:var(--surface);box-shadow:var(--shadow);transform:translateY(-1px)}
 .jv-icon:disabled{opacity:.4;cursor:default}
-.jv button:focus-visible,.jv input:focus-visible,.jv select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.jv-stage{position:relative;flex:1;min-height:0;display:grid;grid-template-columns:minmax(240px,1fr) auto minmax(240px,1fr);gap:24px;align-items:center;padding:0 24px}
-.jv-panel{align-self:stretch;margin:12px 0;display:flex;flex-direction:column;min-height:0;padding:16px 18px;border:1px solid var(--line);border-radius:14px;background:var(--panel);backdrop-filter:blur(6px);position:relative}
-.jv-panel::before,.jv-panel::after{content:"";position:absolute;width:14px;height:14px;border-color:var(--acc);border-style:solid}
-.jv-panel::before{top:-1px;left:-1px;border-width:2px 0 0 2px;border-top-left-radius:14px}
-.jv-panel::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0;border-bottom-right-radius:14px}
-.jv-panel h2{margin:0 0 12px;font:600 12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
-.jv-log{max-height:calc(100vh - 190px)}
-.jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-line{margin:0;font-size:15px;line-height:1.55}
-.jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-.jv-ultron b{color:var(--acc)}
-.jv-system{color:#ffd59a;font-size:13px}
-.jv-hint{margin:0;color:var(--muted);font-size:14px}
-.jv-dots{animation:jv-blink 1s steps(2) infinite}
-.jv-sys{align-self:center;margin:0}
-.jv-sub-h{margin-top:18px!important}
-.jv-sys .jv-hint{grid-column:1/-1;text-align:left;white-space:normal;font-size:13px}
-.jv-sys dl{display:grid;grid-template-columns:auto 1fr;gap:10px 14px;margin:0;font-size:14px}
-.jv-sys dt{color:var(--muted);font:12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
-.jv-sys dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
-.jv-sev{font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;border:1px solid currentColor;white-space:nowrap}
-.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-find{display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:8px;font-size:12px}
-.jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-find-target{color:var(--muted);font:11px/1.4 "Cascadia Mono",Consolas,monospace;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
-.jv-sev-critical{color:#ff3b3b}
-.jv-sev-high{color:#ff6b3d}
-.jv-sev-medium{color:#ffb13d}
-.jv-sev-low{color:#ffe14d}
-.jv-sev-info{color:#8fb9c9}
-.jv-core-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
-.jv-core{position:relative;width:min(56vh,46vw,520px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
-.jv-rings{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);overflow:visible;filter:drop-shadow(0 0 6px color-mix(in srgb,var(--acc) 55%,transparent))}
+.jv button:focus-visible,.jv input:focus-visible,.jv select:focus-visible,.jv a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.jv-stage{position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;width:100%;max-width:760px;margin:0 auto;padding:0 20px}
+.jv-hero{display:flex;flex-direction:column;align-items:center;gap:14px;transition:all .5s cubic-bezier(.2,.8,.2,1)}
+.jv-home .jv-hero{flex:1;justify-content:center;padding-bottom:4vh}
+.jv-core{position:relative;width:min(38vh,62vw,340px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer;transition:width .5s cubic-bezier(.2,.8,.2,1),transform .3s}
+.jv-core:hover{transform:scale(1.02)}
+.jv-core:active{transform:scale(.98)}
+.jv-halo{position:absolute;inset:-18%;border-radius:50%;background:radial-gradient(circle,color-mix(in srgb,var(--acc) 38%,transparent) 0%,transparent 65%);opacity:.55;transition:opacity .4s;animation:jv-breathe 5s ease-in-out infinite}
+.jv-listening .jv-halo,.jv-speaking .jv-halo{opacity:1}
+.jv-disc{position:absolute;inset:7%;border-radius:50%;overflow:hidden;
+  background:radial-gradient(circle at 50% 42%,#3a2410 0%,#1d1209 55%,#120b05 100%);
+  box-shadow:0 20px 50px -12px rgba(80,40,0,.45),0 0 0 1px rgba(255,200,120,.12) inset,0 0 40px -10px color-mix(in srgb,var(--acc) 60%,transparent) inset}
+.jv-canvas{position:absolute;inset:-8%;width:116%;height:116%}
+.jv-rings{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc-ink);overflow:visible;opacity:.45;transition:opacity .4s}
 .jv-rings g{transform-origin:200px 200px;will-change:transform}
-.jv-canvas{position:absolute;inset:0;width:100%;height:100%}
-.jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
-.jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
-.jv-look-humanoid .jv-grid{display:none}
-.jv-look-humanoid .jv-core{display:none}
-.jv-look-humanoid .jv-stage{grid-template-columns:minmax(220px,300px) 1fr minmax(220px,300px)}
-.jv-look-humanoid .jv-core-wrap{align-self:end;margin-bottom:6px}
-.jv-look-humanoid .jv-log{align-self:start}
-.jv-look-humanoid{background:#040302;--panel:rgba(12,8,3,.28)}
-.jv-top,.jv-stage,.jv-bar{z-index:1}
-.jv-fold{display:flex;justify-content:space-between;align-items:center;width:100%;padding:0;border:0;background:none;color:var(--acc);cursor:pointer;font:inherit}
-.jv-fold h2{margin:0!important}
-.jv-panel .jv-fold + *{margin-top:12px}
-.jv-folded{align-self:start!important;padding:10px 14px}
-.r1{animation:jv-rot 120s linear infinite}
-.r2{animation:jv-rot 40s linear infinite reverse}
-.r3{animation:jv-rot 70s linear infinite}
-.r4{animation:jv-rot 22s linear infinite reverse}
-.r5{animation:jv-rot 30s linear infinite}
-.jv-spin{opacity:0;transition:opacity .3s}
-.jv-thinking .jv-spin{opacity:1;animation:jv-rot 1.1s linear infinite}
-.jv-thinking .r2,.jv-thinking .r4{animation-duration:6s}
-.jv-idle .jv-rings{opacity:.12}
-.jv-rings{transition:opacity .4s;opacity:.22}
-.jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
-.jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
-.jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
-.jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}
-.jv-bar{position:relative;display:flex;gap:10px;align-items:center;width:min(760px,calc(100% - 32px));margin:0 auto 22px;padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(6px)}
-.jv-bar input{flex:1;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:16px/1 inherit}
-.jv-bar input::placeholder{color:var(--muted)}
+.jv-listening .jv-rings,.jv-thinking .jv-rings,.jv-speaking .jv-rings{opacity:.85}
+.r1{animation:jv-rot 90s linear infinite}
+.r2{animation:jv-rot 50s linear infinite reverse}
+.jv-spin{opacity:0;transition:opacity .3s;stroke:var(--acc)}
+.jv-thinking .jv-spin{opacity:1;animation:jv-rot 1.2s linear infinite}
+.jv-status{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;background:var(--surface);box-shadow:var(--shadow);font-size:13px;font-weight:600;color:var(--acc-ink)}
+.jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc)}
+.jv-idle .jv-dot{background:#c9b8a3}
+.jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.1s ease-in-out infinite}
+.jv-live{min-height:1.5em;max-width:min(560px,85vw);margin:0;text-align:center;font:italic 18px/1.4 var(--serif);color:var(--muted)}
+.jv-welcome{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;animation:jv-rise .6s ease-out both}
+.jv-welcome h1{margin:0;font:500 clamp(30px,4.6vw,44px)/1.1 var(--serif);letter-spacing:-.02em}
+.jv-welcome p{margin:0;color:var(--muted);font-size:16px}
+.jv-welcome b{color:var(--acc-ink)}
+.jv-suggest{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;max-width:620px}
+.jv-suggest button{padding:9px 15px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;font-size:14px;cursor:pointer;box-shadow:0 1px 2px rgba(60,35,10,.05);transition:all .2s}
+.jv-suggest button:hover{border-color:var(--acc);background:var(--acc-soft);transform:translateY(-1px)}
+/* once we talk: the sun shrinks to the top, the conversation takes the room */
+.jv-chat .jv-hero{flex-direction:row;gap:16px;width:100%;padding:4px 0 12px;border-bottom:1px solid var(--line)}
+.jv-chat .jv-core{width:84px;flex:none}
+.jv-chat .jv-halo{inset:-30%}
+.jv-chat .jv-live{text-align:left;font-size:16px;flex:1}
+.jv-thread{flex:1;min-height:0;width:100%;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:20px 2px 24px;scrollbar-width:thin;scrollbar-color:var(--line) transparent;
+  mask-image:linear-gradient(transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}
+.jv-msg{display:flex;flex-direction:column;gap:3px;max-width:82%;animation:jv-rise .3s ease-out both}
+.jv-msg p{margin:0;padding:11px 16px;border-radius:20px;font-size:16px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.jv-who{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:0 8px}
+.jv-user{align-self:flex-end;align-items:flex-end}
+.jv-user p{background:var(--acc-soft);border:1px solid color-mix(in srgb,var(--acc) 28%,transparent);border-bottom-right-radius:6px}
+.jv-ultron{align-self:flex-start}
+.jv-ultron p{background:var(--surface);box-shadow:var(--shadow);border-bottom-left-radius:6px}
+.jv-ultron .jv-who{color:var(--acc-ink)}
+.jv-dots{letter-spacing:.2em;color:var(--muted);animation:jv-blink 1s ease-in-out infinite}
+.jv-hint{margin:0;color:var(--muted);font-size:14px}
+.jv-card{width:100%;margin:0 0 12px;padding:14px 16px;border-radius:18px;background:var(--surface);box-shadow:var(--shadow)}
+.jv-card h2{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--acc-ink)}
+.jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
+.jv-sev{font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;background:color-mix(in srgb,currentColor 12%,transparent);white-space:nowrap}
+.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:160px;overflow-y:auto}
+.jv-find{display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:8px;font-size:13px}
+.jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-find-target{color:var(--muted);font-size:12px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor}
+.jv-sev-critical{color:#d92d20}
+.jv-sev-high{color:#e8590c}
+.jv-sev-medium{color:#c77700}
+.jv-sev-low{color:#a68a00}
+.jv-sev-info{color:#4b7f95}
+.jv-bar{position:relative;z-index:2;display:flex;gap:8px;align-items:center;width:min(720px,calc(100% - 32px));margin:0 auto 22px;padding:7px;border-radius:999px;background:var(--surface);box-shadow:0 2px 4px rgba(60,35,10,.05),0 14px 40px rgba(60,35,10,.12);border:1px solid var(--line);transition:box-shadow .2s,border-color .2s}
+.jv-bar:focus-within{border-color:color-mix(in srgb,var(--acc) 60%,transparent)}
+.jv-bar input{flex:1;min-width:0;height:44px;padding:0 6px;border:0;background:transparent;color:var(--ink);font:16px/1 inherit}
+.jv-bar input::placeholder{color:#b3a28f}
 .jv-bar input:focus-visible{outline:none}
-.jv-bar:focus-within{border-color:var(--acc)}
-.jv-mic{display:grid;place-items:center;width:48px;height:48px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer;transition:all .2s}
-.jv-mic.on{background:var(--acc);color:#001018;border-color:var(--acc);box-shadow:0 0 18px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
-.jv-drawer{width:min(380px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:20px 22px;background:#061118;border-left:1px solid var(--line);animation:jv-slide .25s ease-out}
+.jv-mic,.jv-send{display:grid;place-items:center;flex:none;width:46px;height:46px;border-radius:50%;border:0;cursor:pointer;transition:all .2s}
+.jv-mic{background:var(--acc);color:#2a1605;box-shadow:0 4px 14px color-mix(in srgb,var(--acc) 45%,transparent)}
+.jv-mic:hover{transform:scale(1.05)}
+.jv-mic.on{animation:jv-pulse 1.6s ease-out infinite}
+.jv-send{background:transparent;color:var(--acc-ink)}
+.jv-send:disabled{color:#cdbfae;cursor:default}
+.jv-send:hover:not(:disabled){background:var(--acc-soft)}
+/* drawers and dialogs: light sheets */
+.jv-scrim{position:fixed;inset:0;background:rgba(40,25,10,.22);backdrop-filter:blur(3px);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
+.jv-drawer{width:min(400px,calc(100% - 24px));height:calc(100% - 24px);margin:12px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;padding:20px 22px;border-radius:24px;background:var(--surface);box-shadow:0 30px 80px rgba(40,25,10,.25);animation:jv-slide .28s cubic-bezier(.2,.8,.2,1)}
 .jv-drawer-head{display:flex;justify-content:space-between;align-items:center}
-.jv-actions{width:min(520px,100%)}
-.jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.jv-drawer h2{margin:0;font:500 24px/1.1 var(--serif);color:var(--ink)}
+.jv-actions{width:min(520px,calc(100% - 24px))}
+.jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:14px;background:var(--bg);font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
 .jv-actions li div{display:flex;justify-content:space-between;gap:8px}
-.jv-actions b{color:var(--acc);font-weight:600}
+.jv-actions b{color:var(--acc-ink);font-weight:600}
 .jv-actions time{font-size:12px}
-.jv-actions code{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--text,#cfe)}
-.jv-drawer h2{margin:0;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
-.jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
+.jv-actions code{font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--ink)}
+.jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:7px;margin:0;padding:0;border:0;font-size:13px;font-weight:500;color:var(--muted)}
 .jv-drawer legend{margin-bottom:8px}
-.jv-drawer output{float:right;color:var(--text)}
-.jv-drawer select,.jv-drawer label>input:not([type]){height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:#0a1a22;color:var(--text);font-size:15px}
-.jv-drawer input[type=range]{accent-color:var(--acc);height:28px}
-.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:44px;color:var(--text)!important}
-.jv-check input{width:20px;height:20px;accent-color:var(--acc)}
-.jv-swatches{display:flex;gap:12px}
-.jv-swatches button{width:44px;height:44px;border-radius:50%;border:2px solid transparent;background:var(--sw);cursor:pointer;box-shadow:0 0 12px color-mix(in srgb,var(--sw) 50%,transparent)}
-.jv-swatches button.on{border-color:#fff}
-.jv-reset{height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
-.jv-reset:hover{color:var(--text);border-color:var(--acc)}
-.jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(0,0,0,.6)}
-.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--text)}
-.jv-tour h2{margin:0;font:600 15px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.25em;text-transform:uppercase;color:var(--acc)}
+.jv-drawer output{float:right;color:var(--ink)}
+.jv-drawer select,.jv-drawer label>input:not([type]){height:42px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font-size:15px}
+.jv-drawer input[type=range]{accent-color:var(--acc);height:26px}
+.jv-drawer .jv-credit{color:var(--acc-ink)}
+.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:40px;color:var(--ink)!important;font-weight:400!important;font-size:14px!important}
+.jv-check input{width:20px;height:20px;flex:none;accent-color:var(--acc)}
+.jv-swatches{display:flex;flex-wrap:wrap;gap:10px}
+.jv-swatches button{width:36px;height:36px;border-radius:50%;border:3px solid var(--surface);background:var(--sw);cursor:pointer;box-shadow:0 0 0 1px var(--line)}
+.jv-swatches button.on{box-shadow:0 0 0 2px var(--ink)}
+.jv-reset{min-height:42px;padding:0 16px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:inherit;font-size:14px;cursor:pointer;transition:all .2s}
+.jv-reset:hover{border-color:var(--acc);background:var(--acc-soft)}
+.jv-tour-scrim{justify-content:center;align-items:center;z-index:20}
+.jv-tour{position:relative;display:flex;flex-direction:column;width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:28px 30px;border-radius:28px;background:var(--surface);box-shadow:0 30px 80px rgba(40,25,10,.25);font-size:15px;line-height:1.55;color:var(--ink);animation:jv-rise .3s ease-out}
+.jv-tour h2{margin:0;font:500 30px/1.15 var(--serif);letter-spacing:-.01em;color:var(--ink)}
 .jv-tour p,.jv-tour ul{margin:0;color:var(--muted)}
 .jv-tour ul{padding-left:20px;display:flex;flex-direction:column;gap:6px}
-.jv-tour b{color:var(--text)}
-.jv-tour kbd{padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:12px "Cascadia Mono",Consolas,monospace}
+.jv-tour b{color:var(--ink)}
+.jv-tour kbd{padding:1px 7px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;font:12px ui-monospace,Menlo,monospace;background:var(--bg)}
 .jv-tour-dots{display:flex;gap:6px}
-.jv-tour-dots span{width:24px;height:4px;border-radius:2px;background:var(--line)}
-.jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 50%,transparent)}
-.jv-tour-dots .on{background:var(--acc)}
-.jv-tour-count{color:var(--muted);font-size:12px;letter-spacing:.08em}
-.jv-tour-foot{display:flex;gap:10px;margin-top:8px}
+.jv-tour-dots span{width:22px;height:5px;border-radius:3px;background:var(--line)}
+.jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 45%,transparent)}
+.jv-tour-dots .on{background:var(--acc);width:34px}
+.jv-tour-count{color:var(--muted);font-size:12px}
+.jv-tour-foot{display:flex;gap:10px;margin-top:10px}
 .jv-tour-foot span{flex:1}
-.jv-tour .jv-reset{padding:0 18px}
-.jv-go{border-color:var(--acc)!important;color:var(--text)!important;background:color-mix(in srgb,var(--acc) 18%,transparent)!important}
+.jv-go{border-color:transparent!important;color:#2a1605!important;background:var(--acc)!important;font-weight:600!important}
+.jv-go:hover{filter:brightness(1.05)}
 .jv-go:disabled{opacity:.4;cursor:default}
-.jv-skills{margin:0;display:flex;flex-direction:column;gap:8px}
-.jv-skills div{display:grid;grid-template-columns:130px 1fr;gap:12px}
-.jv-skills dt{color:var(--acc);font:600 12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
+.jv-skills{margin:0;display:flex;flex-direction:column;gap:10px}
+.jv-skills div{display:grid;grid-template-columns:120px 1fr;gap:12px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.jv-skills dt{color:var(--acc-ink);font-weight:600;font-size:13px}
 .jv-skills dd{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
-.jv-skills small{display:block;color:var(--text);font-size:13px}
+.jv-skills small{display:block;margin-top:2px;color:var(--ink);font:italic 14px/1.4 var(--serif)}
 .jv-voice{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.jv-voice li{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.jv-voice li{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:16px;background:var(--bg)}
 .jv-voice li.next{border-color:color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-voice li.rec{border-color:var(--acc);box-shadow:0 0 16px color-mix(in srgb,var(--acc) 35%,transparent)}
-.jv-voice li.ok .jv-icon{color:#4ade80}
-.jv-voice-line{flex:1;min-width:0;color:var(--text)}
-.jv-voice-rec{width:100%;color:var(--acc);animation:jv-blink 1s infinite}
-.jv-voice-actions{display:flex;gap:10px}
-.jv-voice-status{min-height:1.5em;color:var(--text)!important}
+.jv-voice li.rec{border-color:var(--acc);box-shadow:0 0 0 4px var(--acc-soft)}
+.jv-voice li.ok .jv-icon{color:#2f9e44}
+.jv-voice-line{flex:1;min-width:0;color:var(--ink);font:italic 16px/1.4 var(--serif)}
+.jv-voice-rec{width:100%;color:var(--acc-ink);animation:jv-blink 1s infinite}
+.jv-voice-actions{display:flex;flex-wrap:wrap;gap:10px}
+.jv-voice-status{min-height:1.5em;color:var(--ink)!important}
+.jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
+.jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
+.jv-look-humanoid{background:#120b05;--ink:#fff3e0;--muted:#c9ab84;--surface:#21160c;--bg:#170f07;--line:rgba(255,220,170,.12);--acc-soft:color-mix(in srgb,var(--acc) 18%,#21160c);--acc-ink:var(--acc)}
+.jv-look-humanoid .jv-paper,.jv-look-humanoid .jv-core{display:none}
+.jv-look-humanoid .jv-home .jv-hero{justify-content:flex-end}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @keyframes jv-rot{to{transform:rotate(360deg)}}
 @keyframes jv-blink{50%{opacity:.35}}
 @keyframes jv-fade{from{opacity:0}}
-@keyframes jv-slide{from{transform:translateX(30px);opacity:0}}
-@media (max-width:1023px){
-  .jv-stage{grid-template-columns:1fr;grid-template-rows:auto 1fr;padding:0 16px;gap:8px}
-  .jv-sys{display:none}
-  .jv-log{order:2;max-height:28vh;margin:0}
-  .jv-core{width:min(70vw,46vh)}
-  .jv-clock{display:none}
+@keyframes jv-slide{from{transform:translateX(40px);opacity:0}}
+@keyframes jv-rise{from{transform:translateY(10px);opacity:0}}
+@keyframes jv-breathe{50%{transform:scale(1.06)}}
+@keyframes jv-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--acc) 55%,transparent)}100%{box-shadow:0 0 0 16px transparent}}
+@media (max-width:720px){
+  .jv-top{grid-template-columns:1fr auto;padding:12px 14px}
+  .jv-chips{display:none}
+  .jv-msg{max-width:92%}
+  .jv-skills div{grid-template-columns:1fr;gap:2px}
 }
 @media (prefers-reduced-motion:reduce){
-  .jv-rings g,.jv-dots,.jv-dot{animation:none!important}
-  .jv-scrim,.jv-drawer{animation:none}
+  .jv-rings g,.jv-dots,.jv-dot,.jv-halo,.jv-mic.on{animation:none!important}
+  .jv-scrim,.jv-drawer,.jv-msg,.jv-welcome,.jv-tour{animation:none}
 }
 `;
