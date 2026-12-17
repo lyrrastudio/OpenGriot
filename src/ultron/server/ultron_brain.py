@@ -835,6 +835,79 @@ def _oublie_voix() -> str:
     return "Je n'ai pas encore appris ta voix, il n'y a rien à oublier."
 
 
+_CIEL_FR = {
+    "clear": "un ciel dégagé",
+    "mainly clear": "un ciel plutôt dégagé",
+    "partly cloudy": "un ciel partiellement nuageux",
+    "overcast": "un ciel couvert",
+    "fog": "du brouillard",
+    "light drizzle": "une petite bruine",
+    "drizzle": "de la bruine",
+    "heavy drizzle": "une forte bruine",
+    "light rain": "une pluie faible",
+    "rain": "de la pluie",
+    "heavy rain": "une forte pluie",
+    "light snow": "un peu de neige",
+    "snow": "de la neige",
+    "heavy snow": "beaucoup de neige",
+    "rain showers": "des averses",
+    "violent rain showers": "de violentes averses",
+    "thunderstorm": "de l'orage",
+    "thunderstorm with hail": "de l'orage avec de la grêle",
+}
+
+
+def _ville_maison() -> str:
+    """Griot's home town: GRIOT_VILLE / ULTRON_HOME_CITY, else the city of the
+    Mac's time zone (Europe/Paris -> Paris). Nothing leaves the Mac to find it."""
+    for key in ("GRIOT_VILLE", "ULTRON_HOME_CITY"):
+        if os.environ.get(key, "").strip():
+            return os.environ[key].strip()
+    zone = os.path.realpath("/etc/localtime").split("zoneinfo/")[-1]
+    if "/" not in zone or zone.startswith(("Etc/", "UTC")):
+        return ""
+    return zone.split("/")[-1].replace("_", " ")
+
+
+def _deg(x: Any) -> str:
+    return (
+        f"{round(x)} degré{'s' if abs(round(x)) > 1 else ''}" if x is not None else "?"
+    )
+
+
+def _meteo_fr(ville: str = "", demain: bool = False) -> str:
+    """Griot gives the weather in French, straight from Open-Meteo (no model)."""
+    ville = (ville or "").strip(" ?!.")
+    if ville.lower() in ("demain", "aujourd'hui", "ce soir", "ce matin"):
+        demain, ville = demain or ville.lower() == "demain", ""
+    ville = ville or _ville_maison()
+    if not ville:
+        return "Pour quelle ville ? Dis par exemple : quel temps fait-il à Paris ?"
+    try:
+        w = get_weather(ville)
+    except Exception:
+        return (
+            "Je n'arrive pas à joindre le service météo. Vérifie ta connexion internet."
+        )
+    if "error" in w:
+        return f"Je ne trouve pas la ville « {ville} »."
+    nom = w["place"].split(",")[0]
+    if demain:
+        t = w["tomorrow"]
+        return (
+            f"Demain à {nom}, {_CIEL_FR.get(t['sky'], 'un temps variable')}, "
+            f"entre {_deg(t['min_c'])} et {_deg(t['max_c'])}."
+        )
+    now, today = w["now"], w["today"]
+    out = (
+        f"À {nom}, il fait {_deg(now['temp_c'])} avec {_CIEL_FR.get(now['sky'], 'un temps variable')}."
+        f" Aujourd'hui, entre {_deg(today['min_c'])} et {_deg(today['max_c'])}"
+    )
+    pluie = today.get("rain_chance_pct")
+    out += f", {pluie} % de risque de pluie." if pluie is not None else "."
+    return out
+
+
 def _qui(sender: str) -> str:
     name, addr = parseaddr(sender)
     return (name or addr or sender or "quelqu'un").strip().strip('"')
@@ -860,6 +933,20 @@ def _mails_fr() -> str:
 
 _NFR = r"(\d{1,3})\s*(%|pour ?cent)?"
 _INSTANT_FR: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(
+            r"(quel temps (fait-il|il fait|va-t-il faire|fera-t-il|il va faire)"
+            r"|(c'est quoi |donne-moi |dis-moi )?la m[ée]t[ée]o|il fait (froid|chaud|beau) dehors"
+            r"|(est-ce qu')?il (pleut|va pleuvoir))"
+            r"( (aujourd'hui|maintenant|ce matin|cet apr[èe]s-midi|ce soir|(?P<demain>demain)))?"
+            r"( (à|a|sur|pour|de|du) (?P<ville>[\w' -]{2,40}?))?"
+            r"( (aujourd'hui|maintenant|ce matin|ce soir|(?P<demain2>demain)))?[ ?!.]*",
+            re.I,
+        ),
+        lambda m: _meteo_fr(
+            m.group("ville") or "", bool(m.group("demain") or m.group("demain2"))
+        ),
+    ),
     (
         re.compile(
             r"(((lis|montre|donne|r[ée]sume)(-| )moi |(quels? sont|c'est quoi|v[ée]rifie) )?"
@@ -1085,7 +1172,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 
 def _instant(conv: str, said: str) -> str | None:
-    text = _FILLER.sub("", said.strip())
+    text = _FILLER.sub("", said.strip().replace("\u2019", "'"))
     for pat, act in [*_INSTANT_FR, *_INSTANT]:
         m = pat.fullmatch(text)
         if not m:
@@ -1499,22 +1586,7 @@ def _mac_voice(text: str) -> bytes | None:
     from ultron import griot_lang
 
     if "name" not in _MAC_VOICE:
-        try:
-            listing = subprocess.run(
-                ["/usr/bin/say", "-v", "?"], capture_output=True, text=True, timeout=10
-            ).stdout
-        except (OSError, subprocess.SubprocessError):
-            listing = ""
-        french = [
-            line.split("  ")[0].strip()
-            for line in listing.splitlines()
-            if " fr_" in line
-        ]
-        rank = ("(Premium)", "(Enhanced)", "(Améliorée)", "Thomas")
-        best = next(
-            (v for tag in rank for v in french if tag in v), french[0] if french else ""
-        )
-        _MAC_VOICE["name"] = best or griot_lang.MAC_VOICE
+        _MAC_VOICE["name"] = griot_lang.best_mac_voice()
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "griot.wav")
         try:

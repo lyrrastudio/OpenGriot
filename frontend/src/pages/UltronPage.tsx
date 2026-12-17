@@ -731,7 +731,9 @@ export function UltronPage() {
       // The brain adds live data, Gmail, PC control, memory and reminders,
       // streamed so speech starts on the first sentence. If it fails before
       // answering, we fall back to plain streaming chat below.
-      if (s.model !== LOCAL_MODEL) {
+      // OpenGriot: always ask the brain first, even with the local model: it holds
+      // the instant French commands (weather, mail, time) and the Mac's tools.
+      {
         try {
           const r = await fetch('/v1/ultron/reply/stream', {
             method: 'POST',
@@ -863,7 +865,7 @@ export function UltronPage() {
       // "stop" / "wait" just silences Ultron (already done above); no reply.
       if (STOP_WORDS.test(said)) return resume();
       const ignore = (why: string) => {
-        if (said) setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (${why}).` }]);
+        if (said) setLog((l) => [...l, { role: 'system', text: `Je n’ai pas répondu à « ${said} » (${why}).` }]);
         resume();
       };
       // Whisper hallucinates short filler on near-silence; ignore it.
@@ -874,8 +876,9 @@ export function UltronPage() {
         const WAKE = /\b(griots?|grillots?|gri[ -]?ot|gri[ -]?o|gris[ -]?(?:haut|o|eau|ot|os)|gr[ié]au[xs]?|gr[ié]o|grio|griaut|gryot|griyo|grillo|grilo|grieux|grizo)\b/i;
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
-        const awake = Date.now() < awakeRef.current;
-        if (!awake && !WAKE.test(said)) return ignore('pas de « Griot » au début — désactive le mot d’éveil dans les Réglages pour parler librement');
+        // In Griot's own window, when it is in front, no need to say « Griot » first.
+        const awake = Date.now() < awakeRef.current || (IN_WINDOW && document.hasFocus());
+        if (!awake && !WAKE.test(said)) return ignore('commence par « Griot », ou clique sur la fenêtre de Griot puis parle');
         if (!awake) orbBeat('wakeAt');
         said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Oui ?';
       }

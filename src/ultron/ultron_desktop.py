@@ -92,6 +92,9 @@ def load_settings() -> dict:
         s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
         if s["voice"].startswith(("en-", "hi-")):  # an Ultron voice -> Griot's
             s["voice"] = ""
+        if s.get("griot_voice") != 1:  # once: Griot's natural online voice by default
+            s["private_voice"], s["griot_voice"] = False, 1
+            save_settings(s)
         return s
     except (OSError, ValueError):
         return dict(_DEFAULTS)
@@ -416,7 +419,7 @@ class Mouth:
     def _local(self, text: str, gen: int) -> None:
         if MAC:  # offline French voice built into macOS
             self._say = subprocess.Popen(
-                ["say", "-v", lang.MAC_VOICE, lang.speakable(text)]
+                ["say", "-v", lang.best_mac_voice(), lang.speakable(text)]
             )  # nosemgrep
             while gen == self.gen and self._say.poll() is None:
                 time.sleep(0.1)
@@ -1142,7 +1145,7 @@ class UltronApp:
                 checked=lambda _i: self.s["listening"],
             ),
             Item(
-                "Voix privée (hors ligne)",
+                "Voix hors ligne (moins naturelle)",
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
             ),
