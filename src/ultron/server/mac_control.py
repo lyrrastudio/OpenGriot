@@ -66,14 +66,112 @@ POWER_FR = {
 }
 
 
-def osa(script: str) -> subprocess.CompletedProcess:
+def osa(script: str, timeout: float = 15) -> subprocess.CompletedProcess:
     """Run an AppleScript: fixed text, app names only from find_app()."""
     return subprocess.run(
         ["osascript", "-e", script],  # nosemgrep -- fixed program, no shell
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=timeout,
     )
+
+
+# -- Apple Mail ------------------------------------------------------------------
+# OpenGriot: Griot reads and sends mail with the Mail app (the user's own
+# accounts), not with an IMAP password. macOS asks once to let OpenGriot
+# control Mail.
+
+_FS, _RS = "\x1f", "\x1e"  # field / record separators, never in mail text
+
+
+class MailError(RuntimeError):
+    pass
+
+
+def _mail(script: str, timeout: float = 60) -> str:
+    try:
+        r = osa(script, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise MailError(
+            "Mail met trop de temps à répondre. Réessaie dans un instant."
+        ) from e
+    if r.returncode != 0:
+        err = (r.stderr or "").strip()
+        if "-1743" in err or "not allowed" in err.lower() or "autoris" in err.lower():
+            raise MailError(
+                "macOS n'autorise pas encore Griot à utiliser Mail : ouvre Réglages "
+                "Système > Confidentialité et sécurité > Automatisation, et coche Mail "
+                "sous OpenGriot."
+            )
+        raise MailError(f"Mail n'a pas répondu ({err[:200] or r.returncode}).")
+    return r.stdout
+
+
+def mail_unread(limit: int = 5) -> dict[str, Any]:
+    """Unread mail in Mail's inbox, newest first (nothing is marked read)."""
+    limit = max(1, min(int(limit or 5), 10))
+    script = f"""
+set FS to (ASCII character 31)
+set RS to (ASCII character 30)
+tell application "Mail"
+  set msgs to (messages of inbox whose read status is false)
+  set total to count of msgs
+  set out to (total as text) & RS
+  set n to total
+  if n > {limit} then set n to {limit}
+  repeat with i from 1 to n
+    set m to item i of msgs
+    set body to ""
+    try
+      set body to content of m
+      if (length of body) > 400 then set body to text 1 thru 400 of body
+    end try
+    set out to out & (sender of m) & FS & (subject of m) & FS & ¬
+      ((date received of m) as text) & FS & body & RS
+  end repeat
+  return out
+end tell
+"""
+    raw = _mail(script)
+    records = raw.rstrip("\n").split(_RS)
+    total = int(records[0].strip() or 0)
+    out = []
+    for rec in records[1:]:
+        f = rec.split(_FS)
+        if len(f) >= 4:
+            sender, subject, date, body = (x.strip() for x in f[:4])
+            out.append(
+                {
+                    "from": sender,
+                    "subject": subject or "(sans objet)",
+                    "date": date,
+                    "preview": " ".join(body.split())[:300],
+                }
+            )
+    return {"unread_total": total, "messages": out}
+
+
+def mail_me() -> str:
+    """The address of the first account set up in Mail."""
+    raw = _mail(
+        'tell application "Mail" to return '
+        "item 1 of (email addresses of item 1 of accounts)",
+        timeout=20,
+    )
+    return raw.strip()
+
+
+def mail_send(to: str, subject: str, body: str) -> None:
+    script = f"""
+tell application "Mail"
+  set m to make new outgoing message with properties ¬
+    {{subject:{_quote(subject)}, content:{_quote(body)}, visible:false}}
+  tell m to make new to recipient at end of to recipients with properties ¬
+    {{address:{_quote(to)}}}
+  send m
+end tell
+"""
+    _mail(script)
 
 
 def _quote(text: str) -> str:

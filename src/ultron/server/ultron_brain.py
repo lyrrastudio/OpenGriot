@@ -80,7 +80,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "check_email",
-            "description": "List the user's latest unread Gmail messages (sender, subject, date, preview).",
+            "description": "List the user's latest unread emails (sender, subject, date, preview).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -186,8 +186,19 @@ def _preview(msg: email.message.Message, limit: int = 300) -> str:
     return ""
 
 
+def _apple_mail() -> bool:
+    """OpenGriot: on a Mac, mail goes through the Mail app unless Gmail keys are set."""
+    return _MAC and not (
+        os.environ.get("GMAIL_ADDRESS") and os.environ.get("GMAIL_APP_PASSWORD")
+    )
+
+
 def check_email(limit: int = 5) -> dict[str, Any]:
     """Latest unread inbox messages. Read-only: nothing is marked as read."""
+    if _apple_mail():
+        from ultron.server import mac_control
+
+        return mac_control.mail_unread(limit)
     addr, pw = _creds()
     limit = max(1, min(int(limit or 5), 10))
     with imaplib.IMAP4_SSL("imap.gmail.com", timeout=20) as imap:
@@ -211,6 +222,10 @@ def check_email(limit: int = 5) -> dict[str, Any]:
 
 
 def send_email(to: str, subject: str, body: str) -> None:
+    if _apple_mail():
+        from ultron.server import mac_control
+
+        return mac_control.mail_send(to, subject, body)
     addr, pw = _creds()
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = addr, to, subject
@@ -342,7 +357,7 @@ def web_search(query: str) -> list[dict[str, str]]:
 
 
 _GUARD_INTRO = (
-    "You have tools for live data (get_weather, web_search), Gmail (check_email, draft_email) and "
+    "You have tools for live data (get_weather, web_search), email (check_email, draft_email) and "
     "the user's PC app usage (app_usage), and PC control (open_app, open_website, system_status, close_app, "
     "clean_temp_files, startup_apps, set_startup_app), and Ultron's own browser (browser_open, browser_read, "
     "browser_click, browser_type, browser_key, browser_devtools) for clicking and typing on websites. "
@@ -635,12 +650,18 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                 # Only if the user actually asked for themself ("email my
                 # friend" must not quietly become a mail to the user).
                 if not re.search(
-                    r"\b(me|myself|my (own )?(email|inbox|mail|address)|mujhe|khud)\b",
+                    r"\b(me|myself|my (own )?(email|inbox|mail|address)|mujhe|khud"
+                    r"|moi|moi-même|mon (adresse|mail|e-?mail))\b",
                     said,
                     re.I,
                 ):
                     return "The user did not say who it is for. Ask for the recipient's email address."
-                raw_to = _creds()[0]
+                if _apple_mail():
+                    from ultron.server import mac_control
+
+                    raw_to = mac_control.mail_me()
+                else:
+                    raw_to = _creds()[0]
             to = parseaddr(raw_to)[1]
             if not _EMAIL_RE.match(to) or _PLACEHOLDER.search(to):
                 return (
@@ -814,8 +835,43 @@ def _oublie_voix() -> str:
     return "Je n'ai pas encore appris ta voix, il n'y a rien à oublier."
 
 
+def _qui(sender: str) -> str:
+    name, addr = parseaddr(sender)
+    return (name or addr or sender or "quelqu'un").strip().strip('"')
+
+
+def _mails_fr() -> str:
+    """Griot reads the unread mail aloud, straight from the inbox (no model)."""
+    try:
+        box = check_email(3)
+    except Exception as exc:  # Mail not allowed yet, Gmail not set up...
+        return str(exc)
+    total, msgs = box.get("unread_total", 0), box.get("messages", [])
+    if not total:
+        return "Tu n'as aucun mail non lu."
+    out = [
+        f"Tu as {total} mail{'s' if total > 1 else ''} non lu{'s' if total > 1 else ''}."
+    ]
+    for i, m in enumerate(msgs):
+        debut = "Le plus récent vient de" if i == 0 else "Ensuite,"
+        out.append(f"{debut} {_qui(m.get('from', ''))} : « {m.get('subject', '')} ».")
+    return " ".join(out)
+
+
 _NFR = r"(\d{1,3})\s*(%|pour ?cent)?"
 _INSTANT_FR: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(
+            r"(((lis|montre|donne|r[ée]sume)(-| )moi |(quels? sont|c'est quoi|v[ée]rifie) )?"
+            r"(mes|les) (nouveaux )?(e-?)?mails?( non lus)?"
+            r"|(est-ce que |est-ce qu')?(j'ai|tu as) (re[çc]u )?(des|de nouveaux|un) (e-?)?mails?"
+            r"|(qu'est-ce que |quoi de neuf |du nouveau )?dans (ma|mes) bo[iî]tes? "
+            r"(mail|aux lettres|de r[ée]ception))"
+            r"( (de|du|ce|cette|d'aujourd'hui) ?\w*)?[ ?!.]*",
+            re.I,
+        ),
+        lambda m: _mails_fr(),
+    ),
     (
         re.compile(r"(oublie|efface|supprime) ma voix", re.I),
         lambda m: _oublie_voix(),
