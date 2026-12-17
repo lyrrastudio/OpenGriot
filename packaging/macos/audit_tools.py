@@ -19,7 +19,7 @@ SAFE: dict[str, dict] = {
     "web_search": {"query": "Cornimont Vosges"},
     "draft_email": {"to": "test@example.com", "subject": "Test", "body": "Bonjour"},
     "open_app": {"name": "Calculator"},
-    "open_website": {"url": "https://example.com"},
+    "open_website": {"url_or_search": "https://example.com"},
     "system_status": {},
     "close_app": {"name": "Calculator"},
     "clean_temp_files": {},
@@ -37,8 +37,8 @@ SAFE: dict[str, dict] = {
     "set_reminder": {"text": "test", "in_minutes": 60},
     "list_reminders": {},
     "cancel_reminder": {"which": "test"},
-    "calendar_events": {"day": "today"},
-    "add_calendar_event": {"title": "Test", "start": "2030-01-01 10:00"},
+    "calendar_events": {"day": "2030-01-01"},
+    "add_calendar_event": {"title": "Test Griot", "start": "2030-01-01 10:00"},
     "morning_brief": {"city": "Paris"},
     "read_screen": {"question": "Qu'y a-t-il à l'écran ?"},
     "media_control": {"action": "volume_up"},
@@ -50,7 +50,8 @@ SAFE: dict[str, dict] = {
     "power": {"action": "sleep"},
     "sentinel_mode": {"on": False},
 }
-SKIP = {"lock_pc"}  # would lock the runner's session
+SKIP = {"lock_pc"}
+RUN_HELD = {"browser_open", "add_calendar_event"}  # would lock the runner's session
 SAID = {  # tools that check the user really asked
     "remember": "souviens-toi que j'habite à Cornimont",
     "forget": "oublie Cornimont",
@@ -68,7 +69,13 @@ for t in b._tools():
     t0 = time.time()
     try:
         out = b._run_tool_raw("audit", name, args, SAID.get(name, name))
-        b._DRAFTS.pop("audit", None)  # never run a held action
+        held = b._DRAFTS.pop("audit", None)  # never run a held action...
+        if held and name in RUN_HELD:  # ...except harmless ones, on the runner
+            import importlib
+
+            out += " => " + str(
+                importlib.import_module(held["mod"]).execute(held["action"], held["args"])
+            )
         bad = any(
             k in out
             for k in ("Tool failed", "Unknown tool", "Unknown action", "windll", "winreg")

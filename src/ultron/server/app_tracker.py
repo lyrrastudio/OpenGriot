@@ -9,6 +9,7 @@ Data stays in ~/.openjarvis/app_usage.db as seconds per app per day.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import sys
 import threading
@@ -85,8 +86,40 @@ def _db() -> sqlite3.Connection:
     return con
 
 
+def _foreground_app_mac() -> str | None:
+    """OpenGriot: the front app on a Mac (lsappinfo; no permission needed)."""
+    import subprocess
+
+    io = subprocess.run(  # nosemgrep -- fixed program
+        ["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    ).stdout
+    m = re.search(r'"HIDIdleTime" = (\d+)', io)
+    if m and int(m.group(1)) / 1e9 > IDLE_LIMIT_S:
+        return None
+    front = subprocess.run(  # nosemgrep -- fixed program
+        ["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, timeout=5
+    ).stdout.strip()
+    if not front:
+        return None
+    info = subprocess.run(  # nosemgrep -- fixed program, its own output
+        ["/usr/bin/lsappinfo", "info", "-only", "name", front],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    ).stdout
+    m = re.search(r'"(?:LSDisplayName|name)"\s*=\s*"([^"]+)"', info)
+    if not m or m.group(1).lower() in _IGNORE or m.group(1) in ("loginwindow", "Dock"):
+        return None
+    return m.group(1)
+
+
 def _foreground_app() -> str | None:
     """Friendly name of the foreground app, or None if idle/locked/unknown."""
+    if sys.platform == "darwin":
+        return _foreground_app_mac()
     import ctypes
     import ctypes.wintypes as w
 
@@ -135,10 +168,10 @@ def _loop() -> None:
 
 
 def start() -> None:
-    """Start the background sampler once (Windows only)."""
+    """Start the background sampler once (Windows, and the Mac for OpenGriot)."""
     global _started
     with _lock:
-        if _started or sys.platform != "win32":
+        if _started or sys.platform not in ("win32", "darwin"):
             return
         _started = True
     threading.Thread(target=_loop, name="ultron-app-tracker", daemon=True).start()

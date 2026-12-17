@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import queue
 import re
+import sys
 import threading
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -123,6 +125,24 @@ _KEYS = {
 }
 
 
+def _channel() -> str | None:
+    """Edge on Windows. OpenGriot on a Mac: Chrome or Edge if installed, else
+    Playwright's own Chromium, downloaded once the first time it is needed."""
+    if sys.platform != "darwin":
+        return "msedge"
+    for app, channel in (("Google Chrome", "chrome"), ("Microsoft Edge", "msedge")):
+        if Path(f"/Applications/{app}.app").exists():
+            return channel
+    import subprocess
+
+    subprocess.run(  # no-op when it is already there
+        [sys.executable, "-m", "playwright", "install", "chromium"],
+        check=True,
+        timeout=600,
+    )
+    return None
+
+
 class _Worker:
     """Owns Playwright + the persistent Edge context on one thread."""
 
@@ -160,7 +180,7 @@ class _Worker:
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             self._ctx = self._pw.chromium.launch_persistent_context(
                 str(PROFILE_DIR),
-                channel="msedge",
+                channel=_channel(),
                 headless=False,
                 no_viewport=True,
                 # Keep Edge's sandbox ON (Playwright disables it by default):

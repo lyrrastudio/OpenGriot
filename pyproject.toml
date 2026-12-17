@@ -179,6 +179,8 @@ browser = [
 ultron-desktop = [
     # OpenGriot: Griot's own window on macOS (WKWebView), instead of a browser tab.
     "pywebview>=5.0; sys_platform == 'darwin'",
+    # OpenGriot: Griot's own browser (open, read, click, type) on the Mac too.
+    "playwright>=1.40; sys_platform == 'darwin'",
     "pystray>=0.19",
     "pillow>=10.0",
     "openwakeword>=0.6",

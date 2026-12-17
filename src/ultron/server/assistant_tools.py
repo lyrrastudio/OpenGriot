@@ -701,7 +701,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         from ultron.server import ultron_brain
 
         brief: dict[str, Any] = {"date": f"{datetime.now():%A %d %B}"}
-        city = str(args.get("city") or os.environ.get("ULTRON_HOME_CITY", "")).strip()
+        # OpenGriot: the saved town (or the Mac's time zone), French news.
+        city = str(args.get("city") or ultron_brain._ville_maison()).strip()
         parts = {
             "weather": (lambda: ultron_brain.get_weather(city)) if city else None,
             "email": lambda: ultron_brain.check_email(3),
@@ -710,7 +711,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 {"title": n.get("title"), "source": n.get("source")}
                 for n in __import__("ddgs")
                 .DDGS()
-                .news("India top news today", max_results=4)
+                .news("actualités France", region="fr-fr", max_results=4)
             ],
         }
         for key, fn in parts.items():
@@ -872,7 +873,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 def execute(action: str, args: dict[str, Any]) -> str:
     """Run an action the user approved."""
-    if sys.platform == "darwin" and action in ("power", "open_file"):
+    if sys.platform == "darwin" and action in ("power", "open_file", "add_event"):
         from ultron.server import mac_control
 
         return mac_control.execute(action, args) or f"Unknown action {action}"

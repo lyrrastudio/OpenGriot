@@ -285,6 +285,12 @@ def _geocode(location: str) -> dict[str, Any] | None:
     tries = [location]
     for n in range(len(words) - 1, 0, -1):
         tries.append(" ".join(words[:n]))
+    # "Cornimont-Vosges" (the model joins town and department): try the parts too,
+    # after the whole name, so "Saint-Dié" is still found first.
+    if words and "-" in words[0]:
+        parts = words[0].split("-")
+        words = parts[:1] + parts[1:] + words[1:]
+        tries.append(parts[0])
     for name in dict.fromkeys(tries):
         geo = httpx.get(
             "https://geocoding-api.open-meteo.com/v1/search",
@@ -299,9 +305,11 @@ def _geocode(location: str) -> dict[str, Any] | None:
         def score(r: dict[str, Any]) -> int:
             where = _sans_accents(
                 " ".join(
-                    str(r.get(k, "")) for k in ("admin1", "admin2", "admin3", "country")
+                    str(r.get(k, ""))
+                    for k in ("admin1", "admin2", "admin3", "country", "postcodes")
                 )
             )
+
             return sum(w in where for w in rest)
 
         return max(results, key=score)  # ties keep Open-Meteo's order (biggest first)
