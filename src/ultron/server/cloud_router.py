@@ -312,7 +312,11 @@ async def _stream_google(
 
 
 def _ollama_host() -> str:
-    return os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    host = (
+        os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
+        or "http://localhost:11434"
+    )
+    return host if "://" in host else f"http://{host}"
 
 
 async def stream_local(

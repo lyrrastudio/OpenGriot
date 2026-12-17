@@ -45,7 +45,17 @@ logger = logging.getLogger(__name__)
 # httpx logs every request URL at INFO; Telegram URLs contain the bot token.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+
+def _ollama_url() -> str:
+    """OLLAMA_HOST as a URL: Ollama itself accepts "127.0.0.1:11434" (no scheme)."""
+    host = (
+        os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
+        or "http://localhost:11434"
+    )
+    return host if "://" in host else f"http://{host}"
+
+
+LOCAL_URL = _ollama_url()
 VISION_MODEL = os.environ.get("ULTRON_VISION_MODEL", "qwen3.5:2b")
 # Loading the model takes ~17-50 s; kept loaded it answers in ~5 s. It holds
 # ~2.7 GB of the GPU's 4 GB while loaded. ponytail: "-1" (always loaded) by

@@ -134,6 +134,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             env_host = os.environ.get("OLLAMA_HOST")
             host = env_host or self._DEFAULT_HOST
         self._host = host.rstrip("/")
+        if "://" not in self._host:  # OLLAMA_HOST may be "127.0.0.1:11434"
+            self._host = f"http://{self._host}"
         # Used by the shared async streaming plumbing (AsyncHTTPEngineMixin) so a
         # wedged token read is bounded by ``timeout`` instead of hanging the
         # single event loop for the httpx default.

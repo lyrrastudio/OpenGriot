@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import smtplib
+import socket
 import sys
 import time
 from datetime import datetime
@@ -35,7 +36,18 @@ logger = logging.getLogger(__name__)
 
 OMNIROUTE = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128").rstrip("/")
 CLOUD_MODEL = "ultron-free"
-LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+
+
+def _ollama_url() -> str:
+    """OLLAMA_HOST as a URL: Ollama itself accepts "127.0.0.1:11434" (no scheme)."""
+    host = (
+        os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
+        or "http://localhost:11434"
+    )
+    return host if "://" in host else f"http://{host}"
+
+
+LOCAL_URL = _ollama_url()
 LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
 _YES = re.compile(
@@ -369,7 +381,10 @@ def _env_disabled(name: str) -> bool:
 
 
 def desktop_control_enabled() -> bool:
-    return not _env_disabled("ULTRON_DISABLE_DESKTOP_CONTROL")
+    # Windows-only (user32): on a Mac importing it crashed every brain call.
+    return sys.platform == "win32" and not _env_disabled(
+        "ULTRON_DISABLE_DESKTOP_CONTROL"
+    )
 
 
 def _bugbounty_enabled() -> bool:
@@ -423,18 +438,43 @@ def persona(text: str) -> str:
     return OmniRouteEngine._persona(text)
 
 
-def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
-    r = httpx.post(
-        f"{LOCAL_URL}/v1/chat/completions",
-        json={
-            "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
-        },
-        timeout=120,
-    )
+_THINK = re.compile(r"<think>.*?(</think>|$)", re.S)
+
+
+def _local(messages: list[dict[str, Any]], tools: bool = False) -> dict[str, Any]:
+    """The local model (Ollama). OpenGriot: with tools when asked (on a Mac there
+    is no cloud gateway, so this is the main brain), and without the hidden
+    "thinking" pass that made every reply take several extra seconds."""
+    body: dict[str, Any] = {
+        "model": LOCAL_MODEL,
+        "messages": messages
+        if tools
+        else [m for m in messages if m.get("role") != "tool"],
+        "max_tokens": 700,
+        "reasoning_effort": "none",
+        "think": False,
+    }
+    if tools:
+        body["tools"] = _tools()
+    r = httpx.post(f"{LOCAL_URL}/v1/chat/completions", json=body, timeout=120)
+    if r.status_code >= 400 and tools:  # model without tool support
+        return _local(messages, tools=False)
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]
+    msg = r.json()["choices"][0]["message"]
+    if isinstance(msg.get("content"), str):
+        msg["content"] = _THINK.sub("", msg["content"]).strip()
+    msg.pop("reasoning", None)
+    return msg
+
+
+def _cloud_up() -> bool:
+    """Is the OmniRoute gateway running? It is optional (not installed on a Mac)."""
+    try:
+        host, port = OMNIROUTE.split("://", 1)[-1].split("/")[0].rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=0.3):
+            return True
+    except (OSError, ValueError):
+        return False
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
@@ -447,15 +487,15 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     }
     if tools:
         body["tools"] = _tools()
+    if not _cloud_up():
+        return _local(messages, tools=tools)
     try:
         r = httpx.post(f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60)
         r.raise_for_status()
         return r.json()["choices"][0]["message"]
     except Exception as exc:
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
-        )
-        return _local(messages)
+        logger.warning("Cloud brain failed (%s); using local %s", exc, LOCAL_MODEL)
+        return _local(messages, tools=tools)
 
 
 def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dict]
@@ -470,6 +510,11 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
         "tools": _tools(),
     }
     content, calls = "", {}
+    if not _cloud_up():  # OpenGriot on a Mac: the local model is the brain, with tools
+        msg = _local(messages, tools=True)
+        if msg.get("content") and not msg.get("tool_calls"):
+            yield msg["content"]
+        return msg
     try:
         with httpx.stream(
             "POST", f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60
@@ -505,12 +550,10 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
         if content or calls:
             raise
         logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
+            "Cloud brain stream failed (%s); using local %s", exc, LOCAL_MODEL
         )
-        msg = _local(messages)
-        if msg.get("content"):
+        msg = _local(messages, tools=True)
+        if msg.get("content") and not msg.get("tool_calls"):
             yield msg["content"]
         return msg
     return {
@@ -1386,6 +1429,60 @@ class _SpeakRequest(BaseModel):
     text: str = Field(max_length=1500)
 
 
+_MAC_VOICE: dict[str, str] = {}
+
+
+def _mac_voice(text: str) -> bytes | None:
+    """OpenGriot: speak with the best French voice installed on this Mac
+    (Premium, then Enhanced, then Thomas) when the online voice is unreachable."""
+    if sys.platform != "darwin":
+        return None
+    import subprocess
+    import tempfile
+
+    from ultron import griot_lang
+
+    if "name" not in _MAC_VOICE:
+        try:
+            listing = subprocess.run(
+                ["/usr/bin/say", "-v", "?"], capture_output=True, text=True, timeout=10
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            listing = ""
+        french = [
+            line.split("  ")[0].strip()
+            for line in listing.splitlines()
+            if " fr_" in line
+        ]
+        rank = ("(Premium)", "(Enhanced)", "(Améliorée)", "Thomas")
+        best = next(
+            (v for tag in rank for v in french if tag in v), french[0] if french else ""
+        )
+        _MAC_VOICE["name"] = best or griot_lang.MAC_VOICE
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "griot.wav")
+        try:
+            subprocess.run(
+                [
+                    "/usr/bin/say",
+                    "-v",
+                    _MAC_VOICE["name"],
+                    "-o",
+                    out,
+                    "--file-format=WAVE",
+                    "--data-format=LEI16@22050",
+                    griot_lang.speakable(text[:1500]),
+                ],
+                check=True,
+                timeout=60,
+                capture_output=True,
+            )
+            with open(out, "rb") as f:
+                return f.read()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
 @ultron_router.post("/v1/ultron/speak")
 def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
     """Ultron's voice for the HUD: Edge neural voice + metallic effect, as WAV."""
@@ -1396,6 +1493,11 @@ def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
         audio, sr = ultron_voice.synth(req.text)
     except Exception as exc:
         logger.warning("Ultron voice failed: %s", type(exc).__name__)
+        wav = _mac_voice(req.text)  # OpenGriot: a Mac voice rather than the browser's
+        if wav:
+            return Response(
+                wav, media_type="audio/wav", headers={"Cache-Control": "no-store"}
+            )
         raise HTTPException(status_code=503, detail="voice unavailable") from exc
     return Response(
         ultron_voice.wav_bytes(audio, sr),

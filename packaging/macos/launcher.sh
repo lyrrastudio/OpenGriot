@@ -45,7 +45,8 @@ export UV_CACHE_DIR="$SUPPORT/uv-cache"
 export UV_NO_SYNC=1
 export GRIOT_PACKAGED=1
 export GRIOT_ICON="$RES/AppIcon.icns"
-export OLLAMA_HOST="127.0.0.1:11434"
+# With the scheme: Python reads it as a URL (without it the local brain was never reached).
+export OLLAMA_HOST="http://127.0.0.1:11434"
 export OLLAMA_MODELS="$SUPPORT/models"
 export OMNIROUTE_LOCAL_FALLBACK="${OMNIROUTE_LOCAL_FALLBACK:-$MODEL}"
 export PATH="$RES/bin:$RES/ollama:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -78,10 +79,10 @@ EOF
 fi
 
 # 3. Ollama: the bundled one, unless one is already running.
-if ! /usr/bin/curl -s -m 2 "http://$OLLAMA_HOST/api/version" >/dev/null; then
+if ! /usr/bin/curl -s -m 2 "$OLLAMA_HOST/api/version" >/dev/null; then
   "$OLLAMA" serve >>"$LOGS/ollama.log" 2>&1 &
   for _ in $(seq 1 30); do
-    /usr/bin/curl -s -m 2 "http://$OLLAMA_HOST/api/version" >/dev/null && break
+    /usr/bin/curl -s -m 2 "$OLLAMA_HOST/api/version" >/dev/null && break
     sleep 1
   done
 fi

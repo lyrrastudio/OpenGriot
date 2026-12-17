@@ -88,6 +88,38 @@ jobs:
           cat ~/Library/Logs/OpenGriot/window.log
           grep -q "page ready" ~/Library/Logs/OpenGriot/window.log
 
+      - name: Smoke test Griot's brain and voice on a Mac
+        run: |
+          APP="$GITHUB_WORKSPACE/dist-mac/OpenGriot.app/Contents"
+          export OLLAMA_HOST="http://127.0.0.1:11434" OLLAMA_MODELS=/tmp/griot-models
+          "$APP/Resources/ollama/ollama" serve >/tmp/ollama.log 2>&1 &
+          sleep 5
+          "$APP/Resources/ollama/ollama" pull qwen3.5:2b >/dev/null
+          cd /tmp/griot-check
+          cat > /tmp/smoke.py <<'PY'
+          import time
+          from ultron.server import ultron_brain as b
+          names = [t["function"]["name"] for t in b._tools()]
+          print(len(names), "tools; cloud gateway:", b._cloud_up())
+          for q in ["Dis bonjour en une phrase.", "Quelle heure est-il ?", "Lis mes mails"]:
+              t0 = time.time()
+              msg = b._chat([{"role": "system", "content": "Tu es Griot. Réponds en français, court."},
+                             {"role": "user", "content": q}], tools=True)
+              calls = [c["function"]["name"] for c in msg.get("tool_calls") or []]
+              print(f"{time.time() - t0:.1f}s", q, "->", (msg.get("content") or "")[:120], calls)
+          from ultron import ultron_voice
+          t0 = time.time()
+          try:
+              audio, sr = ultron_voice.synth("Bonjour, je suis Griot.")
+              print(f"online voice ok {len(audio) / sr:.1f}s of audio in {time.time() - t0:.1f}s")
+          except Exception as e:
+              print("online voice failed:", type(e).__name__, e)
+          wav = b._mac_voice("Bonjour, je suis Griot.")
+          print("mac voice:", b._MAC_VOICE.get("name"), len(wav or b""), "bytes")
+          assert wav
+          PY
+          .venv/bin/python /tmp/smoke.py
+
       - uses: actions/upload-artifact@v7
         with:
           name: OpenGriot-${{ steps.v.outputs.version }}
