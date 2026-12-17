@@ -898,7 +898,12 @@ export function UltronPage() {
     console.info('[ultron] utterance recorded:', blob?.size ?? 0, 'bytes');
     if (!blob || blob.size < 2000) return resume();
     try {
-      const { text } = await transcribeAudio(blob, 'utterance.webm');
+      const trusted = IN_WINDOW && document.hasFocus();
+      const { text, ignored } = await transcribeAudio(blob, 'utterance.webm', trusted ? { trusted: '1' } : {});
+      if (ignored) {
+        say({ role: 'system', text: 'Je n’ai pas reconnu ta voix. Clique sur la fenêtre de Griot puis parle, ou dis « oublie ma voix ».' });
+        return resume();
+      }
       await handleHeard(text || '');
     } catch (e) {
       orbBeat('errorAt');

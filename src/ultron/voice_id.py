@@ -151,6 +151,9 @@ def is_owner(audio: np.ndarray) -> bool:
     except Exception as exc:  # a broken model must never make Ultron deaf
         log.warning("Voice ID failed: %s", exc)
         return True
-    if s is not None:
-        log.info("Voice ID score %.2f (threshold %.2f)", s, THRESHOLD)
-    return s is None or s >= THRESHOLD
+    if s is None or s != s:  # can't judge (or NaN): never make Griot deaf
+        return True
+    (log.info if s >= THRESHOLD else log.warning)(
+        "Voice ID score %.2f (threshold %.2f)", s, THRESHOLD
+    )
+    return s >= THRESHOLD
