@@ -269,7 +269,7 @@ def calendar_events(start: datetime, end: datetime) -> list[dict[str, str]]:
         "((time of s) as text) & FS & ((allday event of e) as text) & FS & loc & RS\n"
         "    end repeat\n  end repeat\nend tell\nreturn out"
     )
-    raw = _mail(script, timeout=90, app="Calendrier")
+    raw = _mail(script, timeout=45, app="Calendrier")
     out = []
     for rec in raw.rstrip("\n").split(_RS):
         f = rec.split(_FS)
@@ -476,9 +476,14 @@ def execute(action: str, args: dict[str, Any]) -> str | None:
         osa(f"tell application {_quote(app.stem)} to quit")
         return f"{app.stem} est fermé."
     if action == "add_event":
-        return add_event(
-            args["title"], datetime.fromisoformat(args["start"]), int(args["minutes"])
-        )
+        try:
+            return add_event(
+                args["title"],
+                datetime.fromisoformat(args["start"]),
+                int(args["minutes"]),
+            )
+        except MailError as exc:
+            return str(exc)
     if action == "set_startup":
         if args["enabled"]:
             osa(
