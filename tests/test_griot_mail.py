@@ -104,3 +104,45 @@ def test_gmail_keys_keep_imap(monkeypatch):
     monkeypatch.setenv("GMAIL_ADDRESS", "x@gmail.com")
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "test")
     assert not ultron_brain._apple_mail()
+
+
+def test_calendar_events_parse(monkeypatch):
+    from datetime import datetime
+
+    raw = (
+        "Dentiste"
+        + FS
+        + "2030-1-2 36000"
+        + FS
+        + "false"
+        + FS
+        + "Remiremont"
+        + RS
+        + "Noël"
+        + FS
+        + "2030-1-1 0"
+        + FS
+        + "true"
+        + FS
+        + "missing value"
+        + RS
+    )
+    seen = {}
+
+    def fake(s, timeout=15):
+        seen["s"] = s
+        return _done(raw)
+
+    monkeypatch.setattr(mac_control, "osa", fake)
+    evs = mac_control.calendar_events(datetime(2030, 1, 1), datetime(2030, 1, 3))
+    assert [e["title"] for e in evs] == ["Noël", "Dentiste"]
+    assert evs[1]["when"].endswith("10:00") and evs[1]["location"] == "Remiremont"
+    assert "set year of d1 to 2030" in seen["s"]
+
+
+def test_add_event_waits_for_yes(monkeypatch):
+    monkeypatch.delenv("GOOGLE_CALENDAR_ICS", raising=False)
+    out = mac_control.run(
+        "add_calendar_event", {"title": "Foot", "start": "2030-01-05 14:00"}, ""
+    )
+    assert out["action"] == "add_event" and "Dis oui" in out["confirm"]
