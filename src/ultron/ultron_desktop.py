@@ -167,6 +167,9 @@ def _pick_port(first: int, ours, env: str) -> int:
     return first
 
 
+_HUD_KNOWN = threading.Event()  # set once ensure_services has chosen the HUD address
+
+
 def _api_port() -> int:
     return _pick_port(8000, _is_ultron, "ULTRON_API_PORT")
 
@@ -198,6 +201,7 @@ def ensure_services() -> None:
     if PACKAGED:  # one server for the API and the built HUD
         HUD_PORT = port
         HUD = f"{API}/ultron"
+        _HUD_KNOWN.set()
         if not _port_open(port):
             log.info("Starting Griot server")
             _CHILDREN.append(
@@ -817,6 +821,8 @@ def open_hud() -> None:
     def go():
         # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
         # the default port, so check the page itself, not just that the port is open.
+        if PACKAGED:  # opened at start-up: wait until the server's address is chosen
+            _HUD_KNOWN.wait(300)
         url = HUD
         for _ in range(0 if PACKAGED else 120):
             env = os.environ.get("ULTRON_HUD_PORT", "")

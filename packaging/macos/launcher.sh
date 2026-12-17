@@ -48,6 +48,10 @@ export GRIOT_ICON="$RES/AppIcon.icns"
 # With the scheme: Python reads it as a URL (without it the local brain was never reached).
 export OLLAMA_HOST="http://127.0.0.1:11434"
 export OLLAMA_MODELS="$SUPPORT/models"
+# Room for Griot's instructions, its tools and the conversation (4096 cut them short),
+# and keep the model loaded between questions instead of reloading it each time.
+export OLLAMA_CONTEXT_LENGTH=16384
+export OLLAMA_KEEP_ALIVE=30m
 export OMNIROUTE_LOCAL_FALLBACK="${OMNIROUTE_LOCAL_FALLBACK:-$MODEL}"
 export PATH="$RES/bin:$RES/ollama:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -57,6 +61,8 @@ if [ "$(cat "$CODE/VERSION" 2>/dev/null)" != "$VERSION" ] || [ ! -x "$CODE/.venv
   # An older Griot may still run (its window, its server on port 8000): stop it,
   # or the new app would keep showing the old interface.
   /usr/bin/pkill -f "$CODE/.venv/bin/python" 2>/dev/null && sleep 2
+  # Its Ollama too, so the new one starts with this version's settings.
+  /usr/bin/pkill -f "OpenGriot.app/Contents/Resources/ollama/ollama serve" 2>/dev/null && sleep 2
   mkdir -p "$CODE"
   /usr/bin/rsync -a --delete --exclude ".venv" "$RES/app/" "$CODE/" || fail "Copie des fichiers impossible."
   cd "$CODE" || fail "Dossier introuvable : $CODE"
@@ -79,6 +85,23 @@ EOF
 fi
 
 # 3. Ollama: the bundled one, unless one is already running.
+# An Ollama started by another copy of OpenGriot (an older version, or the app
+# opened straight from Downloads) can still be running, even as Intel code with
+# no GPU, which made every answer take a minute. Stop it: ours runs on Apple
+# silicon with the GPU (Metal) and with the settings above.
+STOPPED=0
+for pid in $(/usr/bin/pgrep -f "OpenGriot.app/Contents/Resources/ollama/ollama serve"); do
+  case "$(/bin/ps -o command= -p "$pid")" in
+    "$OLLAMA serve"*) ;;
+    *) echo "Stopping an Ollama from another OpenGriot copy ($pid)"; /bin/kill "$pid"; STOPPED=1 ;;
+  esac
+done
+if [ "$STOPPED" = 1 ]; then
+  for _ in $(seq 1 15); do
+    /usr/bin/curl -s -m 1 "$OLLAMA_HOST/api/version" >/dev/null || break
+    sleep 1
+  done
+fi
 if ! /usr/bin/curl -s -m 2 "$OLLAMA_HOST/api/version" >/dev/null; then
   "$OLLAMA" serve >>"$LOGS/ollama.log" 2>&1 &
   for _ in $(seq 1 30); do
