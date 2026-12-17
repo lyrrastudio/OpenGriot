@@ -123,6 +123,8 @@ jobs:
           assert wav
           PY
           .venv/bin/python /tmp/smoke.py
+          echo "== Audit: every tool once on a Mac"
+          .venv/bin/python "$GITHUB_WORKSPACE/packaging/macos/audit_tools.py" || true
 
       - uses: actions/upload-artifact@v7
         with:
