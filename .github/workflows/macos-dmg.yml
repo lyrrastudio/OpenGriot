@@ -116,6 +116,10 @@ jobs:
               print("online voice failed:", type(e).__name__, e)
           wav = b._mac_voice("Bonjour, je suis Griot.")
           print("mac voice:", b._MAC_VOICE.get("name"), len(wav or b""), "bytes")
+          place = b._geocode("cornimont Vosges france")
+          print("geocode:", place and (place["name"], place.get("admin2")))
+          assert place and place.get("admin2") == "Vosges", place
+          print(b._meteo_fr("cornimont Vosges france"))
           assert wav
           PY
           .venv/bin/python /tmp/smoke.py

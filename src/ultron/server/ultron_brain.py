@@ -23,6 +23,7 @@ from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -102,10 +103,11 @@ TOOLS = [
                 "properties": {
                     "location": {
                         "type": "string",
-                        "description": "City or place name, e.g. Hyderabad",
+                        "description": "The town the user named. Leave empty if they named "
+                        "none: their home town is used.",
                     }
                 },
-                "required": ["location"],
+                "required": [],
             },
         },
     },
@@ -265,18 +267,54 @@ _WMO = {
 }
 
 
+def _sans_accents(text: str) -> str:
+    import unicodedata
+
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFD", text.lower())
+        if not unicodedata.combining(c)
+    )
+
+
+def _geocode(location: str) -> dict[str, Any] | None:
+    """A place from Open-Meteo. Its search takes a town name alone, so "Cornimont
+    Vosges France" is tried word by word, and the other words (department, region,
+    country) choose between towns of the same name."""
+    words = [w for w in re.split(r"[,\s]+", location) if w]
+    tries = [location]
+    for n in range(len(words) - 1, 0, -1):
+        tries.append(" ".join(words[:n]))
+    for name in dict.fromkeys(tries):
+        geo = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": name, "count": 10, "language": "fr"},
+            timeout=15,
+        ).json()
+        results = geo.get("results") or []
+        if not results:
+            continue
+        rest = {_sans_accents(w) for w in words[len(name.split()) :] if len(w) > 2}
+
+        def score(r: dict[str, Any]) -> int:
+            where = _sans_accents(
+                " ".join(
+                    str(r.get(k, "")) for k in ("admin1", "admin2", "admin3", "country")
+                )
+            )
+            return sum(w in where for w in rest)
+
+        return max(results, key=score)  # ties keep Open-Meteo's order (biggest first)
+    return None
+
+
 def get_weather(location: str) -> dict[str, Any]:
-    location = str(location or "").strip()[:100]
+    location = str(location or "").strip()[:100] or _ville_maison()
     if not location:
         return {"error": "No location given"}
-    geo = httpx.get(
-        "https://geocoding-api.open-meteo.com/v1/search",
-        params={"name": location, "count": 1, "language": "en"},
-        timeout=15,
-    ).json()
-    if not geo.get("results"):
+    place = _geocode(location)
+    if place is None:
         return {"error": f"Place not found: {location}"}
-    place = geo["results"][0]
     wx = httpx.get(
         "https://api.open-meteo.com/v1/forecast",
         params={
@@ -857,12 +895,35 @@ _CIEL_FR = {
 }
 
 
+_VILLE_FILE = Path.home() / ".openjarvis" / "griot-ville.json"
+
+
+def _retiens_ville(ville: str) -> str | None:
+    ville = ville.strip(" ?!.,")
+    try:
+        if _geocode(ville) is None:
+            return None  # "je suis en retard": not a town, let the model answer
+    except Exception:
+        return None
+    _VILLE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _VILLE_FILE.write_text(
+        json.dumps({"ville": ville}, ensure_ascii=False), encoding="utf-8"
+    )
+    return f"C'est noté, tu es à {ville.split()[0].split(',')[0]}. " + _meteo_fr(ville)
+
+
 def _ville_maison() -> str:
     """Griot's home town: GRIOT_VILLE / ULTRON_HOME_CITY, else the city of the
     Mac's time zone (Europe/Paris -> Paris). Nothing leaves the Mac to find it."""
     for key in ("GRIOT_VILLE", "ULTRON_HOME_CITY"):
         if os.environ.get(key, "").strip():
             return os.environ[key].strip()
+    try:
+        ville = json.loads(_VILLE_FILE.read_text(encoding="utf-8")).get("ville", "")
+        if ville:
+            return ville
+    except (OSError, ValueError):
+        pass
     zone = os.path.realpath("/etc/localtime").split("zoneinfo/")[-1]
     if "/" not in zone or zone.startswith(("Etc/", "UTC")):
         return ""
@@ -935,8 +996,16 @@ _NFR = r"(\d{1,3})\s*(%|pour ?cent)?"
 _INSTANT_FR: list[tuple[re.Pattern[str], Any]] = [
     (
         re.compile(
+            r"(je suis|j'habite|je vis|j'vis|on est|nous sommes|ma ville (c'est|est)) "
+            r"(à |a |au |aux |en |dans |sur )(?P<ville>[\w' ,-]{2,60}?)[ ?!.]*",
+            re.I,
+        ),
+        lambda m: _retiens_ville(m.group("ville")),
+    ),
+    (
+        re.compile(
             r"(quel temps (fait-il|il fait|va-t-il faire|fera-t-il|il va faire)"
-            r"|(c'est quoi |donne-moi |dis-moi )?la m[ée]t[ée]o|il fait (froid|chaud|beau) dehors"
+            r"|(c'est quoi |donne(-moi)? |dis(-moi)? |et )?la m[ée]t[ée]o|il fait (froid|chaud|beau) dehors"
             r"|(est-ce qu')?il (pleut|va pleuvoir))"
             r"( (aujourd'hui|maintenant|ce matin|cet apr[èe]s-midi|ce soir|(?P<demain>demain)))?"
             r"( (à|a|sur|pour|de|du) (?P<ville>[\w' -]{2,40}?))?"
@@ -1178,6 +1247,8 @@ def _instant(conv: str, said: str) -> str | None:
         if not m:
             continue
         out = act(m)
+        if out is None:
+            continue
         if isinstance(out, str):
             return out
         name, args = out
