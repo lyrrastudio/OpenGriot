@@ -89,5 +89,10 @@ STAGE="$TMP/dmg"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "OpenGriot" -srcfolder "$STAGE" -ov -format UDZO "$OUT/OpenGriot.dmg"
+# hdiutil sometimes fails with "Resource busy" on CI runners: try again.
+for try in 1 2 3 4; do
+  hdiutil create -volname "OpenGriot" -srcfolder "$STAGE" -ov -format UDZO "$OUT/OpenGriot.dmg" && break
+  [ "$try" = 4 ] && exit 1
+  echo "hdiutil failed, retrying in 10 s"; sleep 10
+done
 ls -lh "$OUT/OpenGriot.dmg"
