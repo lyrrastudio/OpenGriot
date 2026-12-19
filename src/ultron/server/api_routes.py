@@ -1008,7 +1008,9 @@ async def transcribe_speech(request: Request):
 
     from ultron import voice_id
 
-    if voice_id.active():  # learned the owner's voice: ignore anyone else
+    # OpenGriot: the window in front means the user is talking to it, so the
+    # voice check (meant for the always-on ears) is skipped there.
+    if voice_id.active() and form.get("trusted") != "1":  # ignore anyone but the owner
         from faster_whisper.audio import decode_audio
 
         clip = await asyncio.to_thread(decode_audio, io.BytesIO(audio_bytes))

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>OpenGriot</string>
+  <key>CFBundleDisplayName</key><string>OpenGriot</string>
+  <key>CFBundleIdentifier</key><string>com.lyrrastudio.opengriot</string>
+  <key>CFBundleExecutable</key><string>OpenGriot</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+  <key>CFBundleVersion</key><string>__VERSION__</string>
+  <key>CFBundleDevelopmentRegion</key><string>fr</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <!-- Menu bar app: no Dock icon. -->
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Griot écoute le mot « Griot » et ta question. Le son reste sur ton Mac.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Griot règle le volume, la musique et ouvre tes applications quand tu le lui demandes.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Griot transforme ta voix en texte, sur ton Mac.</string>
+</dict>
+</plist>

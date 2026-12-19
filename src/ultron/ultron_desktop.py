@@ -58,6 +58,8 @@ NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 MAC = sys.platform == "darwin"
 WIN = sys.platform == "win32"
+# Set by the OpenGriot.app launcher: the server serves the built HUD itself (no Node.js).
+PACKAGED = os.environ.get("GRIOT_PACKAGED") == "1"
 LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.opengriot.desktop.plist"
 
 log = logging.getLogger("ultron.desktop")
@@ -90,6 +92,9 @@ def load_settings() -> dict:
         s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
         if s["voice"].startswith(("en-", "hi-")):  # an Ultron voice -> Griot's
             s["voice"] = ""
+        if s.get("griot_voice") != 1:  # once: Griot's natural online voice by default
+            s["private_voice"], s["griot_voice"] = False, 1
+            save_settings(s)
         return s
     except (OSError, ValueError):
         return dict(_DEFAULTS)
@@ -165,6 +170,9 @@ def _pick_port(first: int, ours, env: str) -> int:
     return first
 
 
+_HUD_KNOWN = threading.Event()  # set once ensure_services has chosen the HUD address
+
+
 def _api_port() -> int:
     return _pick_port(8000, _is_ultron, "ULTRON_API_PORT")
 
@@ -193,6 +201,26 @@ def ensure_services() -> None:
         )
     port = _api_port()
     API = f"http://127.0.0.1:{port}"
+    if PACKAGED:  # one server for the API and the built HUD
+        HUD_PORT = port
+        HUD = f"{API}/ultron"
+        _HUD_KNOWN.set()
+        if not _port_open(port):
+            log.info("Starting Griot server")
+            _CHILDREN.append(
+                subprocess.Popen(
+                    [str(_venv_bin("ultron")), "serve", "--port", str(port)],
+                    cwd=ROOT,
+                    stdout=out,
+                    stderr=out,
+                )
+            )
+        for _ in range(300):  # the first start loads models; give it time
+            if _port_open(port):
+                return
+            time.sleep(1)
+        log.warning("Server did not come up in time")
+        return
     HUD_PORT = _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
     HUD = f"http://localhost:{HUD_PORT}/ultron"
     if (port, HUD_PORT) != (8000, 5173):
@@ -235,6 +263,23 @@ def _venv_bin(name: str) -> Path:
     return ROOT / ".venv" / "bin" / name
 
 
+QUIT_FLAG = HOME_DIR / "griot-quit"  # "Quitter Griot" was chosen: don't restart
+
+
+def _stop_bundled_ollama() -> None:
+    """The Ollama that OpenGriot.app started (never a user's own Ollama)."""
+    import psutil
+
+    for p in psutil.process_iter(["cmdline"]):
+        try:
+            if "OpenGriot.app/Contents/Resources/ollama/" in " ".join(
+                p.info["cmdline"] or []
+            ):
+                p.terminate()
+        except psutil.Error:
+            pass
+
+
 def stop_services() -> None:
     import psutil
 
@@ -250,13 +295,20 @@ def stop_services() -> None:
 def _launch_agent() -> str:
     """A macOS login item: starts Griot in the background when you log in."""
     py = _venv_bin("python")
+    if PACKAGED:  # start the app itself, so its launcher checks for updates
+        args = "<string>/usr/bin/open</string><string>-a</string><string>OpenGriot</string>"
+    else:
+        args = (
+            f"<string>{py}</string><string>-m</string>"
+            "<string>ultron.ultron_desktop</string>"
+        )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.opengriot.desktop</string>
   <key>ProgramArguments</key>
-  <array><string>{py}</string><string>-m</string><string>ultron.ultron_desktop</string></array>
+  <array>{args}</array>
   <key>WorkingDirectory</key><string>{ROOT}</string>
   <key>RunAtLoad</key><true/>
 </dict>
@@ -384,7 +436,7 @@ class Mouth:
     def _local(self, text: str, gen: int) -> None:
         if MAC:  # offline French voice built into macOS
             self._say = subprocess.Popen(
-                ["say", "-v", lang.MAC_VOICE, lang.speakable(text)]
+                ["say", "-v", lang.best_mac_voice(), lang.speakable(text)]
             )  # nosemgrep
             while gen == self.gen and self._say.poll() is None:
                 time.sleep(0.1)
@@ -755,14 +807,44 @@ EDGE = next(
 )
 
 
+_WINDOW: subprocess.Popen | None = None
+
+
+def _griot_window(url: str) -> bool:
+    """OpenGriot: show the HUD in Griot's own macOS window (ultron.griot_window).
+
+    Reuses the open window; False when it can't start, so the caller falls back
+    to the browser.
+    """
+    global _WINDOW
+    if _WINDOW is not None and _WINDOW.poll() is None:
+        try:
+            _WINDOW.stdin.write(b"show\n")
+            _WINDOW.stdin.flush()
+            return True
+        except OSError:
+            pass
+    try:
+        _WINDOW = subprocess.Popen(
+            [sys.executable, "-m", "ultron.griot_window", url],
+            stdin=subprocess.PIPE,
+        )
+    except OSError:
+        return False
+    time.sleep(2.5)
+    return _WINDOW.poll() is None or _WINDOW.returncode == 0
+
+
 def open_hud() -> None:
     """Open the HUD in its own app window (no tabs, no address bar) once the web server is up."""
 
     def go():
         # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
         # the default port, so check the page itself, not just that the port is open.
+        if PACKAGED:  # opened at start-up: wait until the server's address is chosen
+            _HUD_KNOWN.wait(300)
         url = HUD
-        for _ in range(120):
+        for _ in range(0 if PACKAGED else 120):
             env = os.environ.get("ULTRON_HUD_PORT", "")
             ports = [int(env)] if env.isdigit() else range(5173, 5183)
             port = next((p for p in ports if _is_hud(p)), None)
@@ -770,6 +852,16 @@ def open_hud() -> None:
                 url = f"http://localhost:{port}/ultron"
                 break
             time.sleep(1)
+        if PACKAGED:
+            for _ in range(300):
+                if _port_open(HUD_PORT):
+                    break
+                time.sleep(1)
+        if MAC and _griot_window(url):
+            return
+        if PACKAGED:
+            webbrowser.open(url)
+            return
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
             subprocess.Popen(
                 [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep
@@ -1070,7 +1162,7 @@ class UltronApp:
                 checked=lambda _i: self.s["listening"],
             ),
             Item(
-                "Voix privée (hors ligne)",
+                "Voix hors ligne (moins naturelle)",
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
             ),
@@ -1089,9 +1181,19 @@ class UltronApp:
         save_settings(self.s)
 
     def quit(self, icon, _item) -> None:
+        # OpenGriot: on a Mac, tearing down the menu bar icon crashed (SIGSEGV), and
+        # the watchdog took the crash for a failure and started Griot again. Leave
+        # a note for the watchdog, stop everything Griot started, then exit at once.
+        QUIT_FLAG.write_text(str(time.time()), encoding="utf-8")
         self.mouth.stop()
+        if _WINDOW is not None and _WINDOW.poll() is None:
+            _WINDOW.terminate()
         stop_services()
+        if PACKAGED:
+            _stop_bundled_ollama()
         self.done = True
+        if MAC:
+            os._exit(0)
         icon.stop()
 
     def _boot(self) -> None:
@@ -1129,11 +1231,13 @@ def watchdog() -> None:
     """
     args = [a for a in sys.argv[1:] if a != "--child"]
     crashes: list[float] = []
+    QUIT_FLAG.unlink(missing_ok=True)
     while True:
         rc = subprocess.call(
             [sys.executable, "-m", "ultron.ultron_desktop", "--child", *args]
         )
-        if rc == 0:
+        if rc == 0 or QUIT_FLAG.exists():  # quit from the menu, even if it crashed
+            QUIT_FLAG.unlink(missing_ok=True)
             return
         now = time.time()
         crashes = [t for t in crashes if now - t < 300] + [now]

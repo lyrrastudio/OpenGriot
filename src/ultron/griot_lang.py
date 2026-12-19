@@ -95,3 +95,31 @@ def speakable(text: str) -> str:
 # Voices. Edge neural voices need internet; the macOS voice works offline.
 EDGE_VOICE = os.environ.get("GRIOT_VOICE", "fr-FR-HenriNeural")
 MAC_VOICE = os.environ.get("GRIOT_MAC_VOICE", "Thomas")
+_BEST: list[str] = []
+
+
+def best_mac_voice() -> str:
+    """The most natural French voice installed on this Mac: a Premium or Enhanced
+    voice if the user downloaded one, else Thomas (GRIOT_MAC_VOICE overrides)."""
+    if os.environ.get("GRIOT_MAC_VOICE"):
+        return MAC_VOICE
+    if not _BEST:
+        import subprocess
+
+        try:
+            listing = subprocess.run(
+                ["/usr/bin/say", "-v", "?"], capture_output=True, text=True, timeout=10
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            listing = ""
+        french = [
+            line.split("  ")[0].strip()
+            for line in listing.splitlines()
+            if " fr_" in line
+        ]
+        rank = ("(Premium)", "(Enhanced)", "(Améliorée)", "Thomas")
+        best = next(
+            (v for tag in rank for v in french if tag in v), french[0] if french else ""
+        )
+        _BEST.append(best or MAC_VOICE)
+    return _BEST[0]

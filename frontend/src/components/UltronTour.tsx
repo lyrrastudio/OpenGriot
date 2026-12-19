@@ -2,22 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Mic, Square } from 'lucide-react';
 import { authHeaders } from '../lib/api';
 
-/** First-run tour of the Ultron window; step VOICE records the owner's voiceprint. */
+/** First-run tour of the Griot window (OpenGriot: French); step VOICE records the owner's voiceprint. */
 export const VOICE = 4;
 const MAX_MS = 10000;
 
 type Clip = { blob: Blob; secs: number };
 type Voice = { lines: string[]; enrolled: boolean } | null;
 
-// What Ultron can do, grouped, with something to say for each (matches its tools).
+// What Griot can do, grouped, with something to say for each (matches its tools).
 const SKILLS: Array<[string, string, string]> = [
-  ['Everyday', 'Weather, web search, news, reminders, your Google Calendar, a morning brief', '“Ultron, remind me at 6 to call mom”'],
-  ['Mail', 'Reads your unread Gmail and drafts replies; nothing is sent until you say yes', '“Ultron, any new email?”'],
-  ['Your PC', 'Opens and closes apps and sites, finds and moves files, music and volume, brightness, lock, sleep, startup apps, clean temp files', '“Ultron, open Spotify and turn the volume up”'],
-  ['Screen and browser', 'Reads what is on your screen, drives a browser (open, click, type, read pages)', '“Ultron, what is on my screen?”'],
-  ['Memory', 'Remembers facts you tell it, recalls or forgets them', '“Ultron, remember I live in Pune”'],
-  ['Security', 'Bug-bounty recon on programs you are authorized for, with findings and a report', '“Ultron, start a bug bounty on example.com”'],
-  ['Your voice', 'Answers only your voice once it has learned it. Reset it any time in Settings', '“Ultron, learn my voice” · “forget my voice”'],
+  ['Au quotidien', 'Météo, recherche web, actus, rappels, ton agenda Google, un point du matin', '« Griot, rappelle-moi à 18 h d’appeler maman »'],
+  ['Mails', 'Lit tes Gmail non lus et prépare des réponses ; rien ne part sans ton « oui »', '« Griot, j’ai des nouveaux mails ? »'],
+  ['Ton Mac', 'Ouvre et ferme les apps et les sites, trouve et range les fichiers, musique et volume, luminosité, verrouillage, veille', '« Griot, ouvre Spotify et monte le son »'],
+  ['Écran et navigateur', 'Lit ce qu’il y a sur ton écran, pilote un navigateur (ouvrir, cliquer, écrire, lire)', '« Griot, qu’est-ce qu’il y a sur mon écran ? »'],
+  ['Mémoire', 'Retient ce que tu lui dis, s’en souvient ou l’oublie', '« Griot, retiens que j’habite à Lyon »'],
+  ['Sécurité', 'Repérage bug bounty sur les programmes où tu es autorisé, avec un rapport', '« Griot, lance un bug bounty sur example.com »'],
+  ['Ta voix', 'Ne répond qu’à ta voix une fois qu’il l’a apprise. Réinitialisable dans les Réglages', '« Griot, apprends ma voix » · « oublie ma voix »'],
 ];
 
 export function UltronTour({ start, onClose }: { start: number; onClose: () => void }) {
@@ -29,40 +29,40 @@ export function UltronTour({ start, onClose }: { start: number; onClose: () => v
       .then((d) => d && setVoice(d))
       .catch(() => undefined);
   }, []);
-  const steps = ['Welcome', 'Talking', 'What I can do', 'Your screen', 'Your voice', 'Ready'];
+  const steps = ['Bienvenue', 'Me parler', 'Ce que je sais faire', 'Ton écran', 'Ta voix', 'C’est prêt'];
   const last = step === steps.length - 1;
   // Skipping or finishing without a voiceprint still asks for one (it's what keeps
   // Ultron from obeying its own voice, videos and other people). "Later" on that step closes.
   const close = () => (voice && !voice.enrolled && step !== VOICE ? setStep(VOICE) : onClose());
   return (
     <div className="jv-scrim jv-tour-scrim">
-      <section className="jv-panel jv-tour" role="dialog" aria-modal="true" aria-label={`Setup: ${steps[step]}`}>
+      <section className="jv-panel jv-tour" role="dialog" aria-modal="true" aria-label={`Configuration : ${steps[step]}`}>
         <div className="jv-tour-dots" aria-hidden>
           {steps.map((s, i) => <span key={s} className={i === step ? 'on' : i < step ? 'done' : ''} />)}
         </div>
-        <small className="jv-tour-count">Step {step + 1} of {steps.length} · {steps[step]}</small>
+        <small className="jv-tour-count">Étape {step + 1} sur {steps.length} · {steps[step]}</small>
         {step === 0 && (
           <>
-            <h2>I'm Ultron</h2>
-            <p>Your assistant on this PC. I answer questions, run your PC, read your mail, set reminders and check on your system, all by voice.</p>
-            <p>This quick setup shows you around and learns your voice, so I only take orders from you. It takes about a minute.</p>
+            <h2>Je suis Griot</h2>
+            <p>Ton assistant sur ce Mac. Je réponds à tes questions, je pilote ton Mac, je lis tes mails, je pose des rappels et je surveille ton système, tout à la voix.</p>
+            <p>Cette petite configuration te fait faire le tour et apprend ta voix, pour que je n’obéisse qu’à toi. Ça prend environ une minute.</p>
           </>
         )}
         {step === 1 && (
           <>
-            <h2>Talking to me</h2>
+            <h2>Me parler</h2>
             <ul>
-              <li>Start with <b>“Ultron”</b>, then ask. For a minute after I answer, just keep talking.</li>
-              <li>Press <kbd>Space</kbd> or click the orb to turn listening on and off.</li>
-              <li>Talk over me, or say <b>“stop”</b>, to cut me off.</li>
-              <li>Prefer typing? Use the box at the bottom.</li>
-              <li>Anything that sends, deletes, pays or posts waits for your <b>“yes”</b>.</li>
+              <li>Commence par <b>« Griot »</b> (ça se dit « gri-o »), puis demande. Juste après ma réponse, continue simplement à parler.</li>
+              <li>Appuie sur <kbd>Espace</kbd> ou clique sur l’orbe pour activer ou couper l’écoute.</li>
+              <li>Parle par-dessus moi, ou dis <b>« stop »</b>, pour me couper.</li>
+              <li>Tu préfères écrire ? Utilise la case en bas.</li>
+              <li>Tout ce qui envoie, supprime, paie ou publie attend ton <b>« oui »</b>.</li>
             </ul>
           </>
         )}
         {step === 2 && (
           <>
-            <h2>What I can do</h2>
+            <h2>Ce que je sais faire</h2>
             <dl className="jv-skills">
               {SKILLS.map(([name, what, ex]) => (
                 <div key={name}>
@@ -75,34 +75,34 @@ export function UltronTour({ start, onClose }: { start: number; onClose: () => v
         )}
         {step === 3 && (
           <>
-            <h2>Your screen</h2>
+            <h2>Ton écran</h2>
             <ul>
-              <li><b>Left:</b> the transcript of what we said.</li>
-              <li><b>Right:</b> System (CPU, memory, graphics, brain speed), Now (what I'm doing) and Self test.</li>
-              <li>Click a card's title to fold it away.</li>
-              <li><b>Top right:</b> everything I did, and Settings. Settings can reset your voice and replay this tour.</li>
+              <li><b>À gauche :</b> la conversation.</li>
+              <li><b>À droite :</b> le système (cerveau, oreilles, voix) et ce que je fais.</li>
+              <li>Clique sur le titre d’un panneau pour le replier.</li>
+              <li><b>En haut à droite :</b> le journal de tout ce que j’ai fait, et les Réglages. Les Réglages permettent d’effacer ta voix et de revoir cette visite.</li>
             </ul>
           </>
         )}
         {step === VOICE && <VoiceSetup voice={voice} setVoice={setVoice} />}
         {last && (
           <>
-            <h2>You're set</h2>
-            <p>Try saying:</p>
+            <h2>C’est prêt</h2>
+            <p>Essaie de dire :</p>
             <ul>
-              <li>“Ultron, what's the weather?”</li>
-              <li>“Ultron, what's on my screen?”</li>
-              <li>“Ultron, remind me in ten minutes to stretch.”</li>
+              <li>« Griot, quel temps fait-il ? »</li>
+              <li>« Griot, quelle heure est-il ? »</li>
+              <li>« Griot, rappelle-moi dans dix minutes de m’étirer. »</li>
             </ul>
-            <p>Press <kbd>Space</kbd> to start listening.</p>
+            <p>Appuie sur <kbd>Espace</kbd> pour que je t’écoute.</p>
           </>
         )}
         <footer className="jv-tour-foot">
-          {!last && <button className="jv-reset" onClick={step === VOICE ? onClose : close}>{step === VOICE ? 'Later' : 'Skip setup'}</button>}
+          {!last && <button className="jv-reset" onClick={step === VOICE ? onClose : close}>{step === VOICE ? 'Plus tard' : 'Passer'}</button>}
           <span />
-          {step > 0 && <button className="jv-reset" onClick={() => setStep(step - 1)}>Back</button>}
+          {step > 0 && <button className="jv-reset" onClick={() => setStep(step - 1)}>Retour</button>}
           <button className="jv-reset jv-go" onClick={() => (last ? close() : setStep(step + 1))} autoFocus>
-            {last ? 'Finish' : 'Next'}
+            {last ? 'Terminer' : 'Suivant'}
           </button>
         </footer>
       </section>
@@ -139,7 +139,7 @@ function VoiceSetup({ voice, setVoice }: { voice: Voice; setVoice: (v: Voice) =>
         const s = (performance.now() - t0) / 1000;
         recRef.current = null;
         setRec(null);
-        if (s < 1.5) return setStatus('That was too short. Press record, read the whole sentence, then stop.');
+        if (s < 1.5) return setStatus('C’était trop court. Lance l’enregistrement, lis toute la phrase, puis arrête.');
         setClips((c) => c.map((x, j) => (j === i ? { blob: new Blob(parts, { type: r.mimeType }), secs: s } : x)));
       };
       r.start();
@@ -152,62 +152,62 @@ function VoiceSetup({ voice, setVoice }: { voice: Voice; setVoice: (v: Voice) =>
       setSecs(0);
       setRec(i);
     } catch (e) {
-      setStatus(`Microphone unavailable: ${(e as Error).message}`);
+      setStatus(`Micro indisponible : ${(e as Error).message}`);
     }
   };
 
   const save = async () => {
     const form = new FormData();
     clips.forEach((c, i) => c && form.append(`clip${i}`, c.blob, `clip${i}.webm`));
-    setStatus('Learning your voice…');
+    setStatus('J’apprends ta voix…');
     try {
       const r = await fetch('/v1/ultron/voice', { method: 'POST', headers: authHeaders(), body: form });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.detail || `error ${r.status}`);
+      if (!r.ok) throw new Error(d.detail || `erreur ${r.status}`);
       setEnrolled(true);
       setClips([null, null, null]);
-      setStatus('Done. From now on I only take orders from your voice.');
+      setStatus('C’est fait. Désormais, je n’obéis qu’à ta voix.');
     } catch (e) {
-      setStatus(`Couldn't save it: ${(e as Error).message}`);
+      setStatus(`Impossible d’enregistrer : ${(e as Error).message}`);
     }
   };
 
   const forget = async () => {
     await fetch('/v1/ultron/voice', { method: 'DELETE', headers: authHeaders() }).catch(() => undefined);
     setEnrolled(false);
-    setStatus('Forgotten. I answer any voice until you record again.');
+    setStatus('Oubliée. Je réponds à toutes les voix jusqu’au prochain enregistrement.');
   };
 
   const next = clips.findIndex((c) => !c);
   return (
     <>
-      <h2>Your voice</h2>
+      <h2>Ta voix</h2>
       <p>
         {enrolled
-          ? 'I already know your voice. Record again to replace it.'
-          : 'Read each sentence out loud in your normal voice. I use them to tell you apart from my own voice, videos and other people.'}
+          ? 'Je connais déjà ta voix. Enregistre à nouveau pour la remplacer.'
+          : 'Lis chaque phrase à voix haute, normalement. Ça me sert à te distinguer de ma propre voix, des vidéos et des autres personnes.'}
       </p>
       <ol className="jv-voice">
         {(lines.length ? lines : ['…', '…', '…']).map((line, i) => (
           <li key={i} className={rec === i ? 'rec' : clips[i] ? 'ok' : i === next ? 'next' : ''}>
-            <span className="jv-voice-line">“{line}”</span>
+            <span className="jv-voice-line">« {line} »</span>
             <button
               className="jv-icon"
               onClick={() => void record(i)}
               disabled={!lines.length || (rec !== null && rec !== i)}
-              aria-label={rec === i ? 'Stop recording' : clips[i] ? 'Record again' : 'Record'}
+              aria-label={rec === i ? 'Arrêter' : clips[i] ? 'Recommencer' : 'Enregistrer'}
             >
               {rec === i ? <Square size={16} /> : clips[i] ? <Check size={16} /> : <Mic size={16} />}
             </button>
-            {rec === i && <small className="jv-voice-rec">● Recording {secs.toFixed(1)} s · click to stop</small>}
+            {rec === i && <small className="jv-voice-rec">● Enregistrement {secs.toFixed(1)} s · clique pour arrêter</small>}
           </li>
         ))}
       </ol>
       <div className="jv-voice-actions">
         <button className="jv-reset jv-go" onClick={() => void save()} disabled={next !== -1 || rec !== null}>
-          Save as my voice
+          Enregistrer comme ma voix
         </button>
-        {enrolled && <button className="jv-reset" onClick={() => void forget()}>Reset my voice</button>}
+        {enrolled && <button className="jv-reset" onClick={() => void forget()}>Effacer ma voix</button>}
       </div>
       <p className="jv-voice-status" role="status">{status}</p>
     </>

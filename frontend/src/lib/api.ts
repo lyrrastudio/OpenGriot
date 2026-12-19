@@ -354,6 +354,7 @@ export interface TranscriptionResult {
   language: string | null;
   confidence: number | null;
   duration_seconds: number;
+  ignored?: string;
 }
 
 export interface SpeechHealth {
@@ -362,7 +363,11 @@ export interface SpeechHealth {
   reason?: string;
 }
 
-export async function transcribeAudio(audioBlob: Blob, filename = 'recording.webm'): Promise<TranscriptionResult> {
+export async function transcribeAudio(
+  audioBlob: Blob,
+  filename = 'recording.webm',
+  extra: Record<string, string> = {},
+): Promise<TranscriptionResult> {
   if (isTauri()) {
     try {
       const buffer = await audioBlob.arrayBuffer();
@@ -377,6 +382,7 @@ export async function transcribeAudio(audioBlob: Blob, filename = 'recording.web
   }
   const formData = new FormData();
   formData.append('file', audioBlob, filename);
+  for (const [k, v] of Object.entries(extra)) formData.append(k, v);
   const res = await apiFetch(`/v1/speech/transcribe`, {
     method: 'POST',
     body: formData,

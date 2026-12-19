@@ -16,12 +16,14 @@ import logging
 import os
 import re
 import smtplib
+import socket
 import sys
 import time
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -35,7 +37,18 @@ logger = logging.getLogger(__name__)
 
 OMNIROUTE = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128").rstrip("/")
 CLOUD_MODEL = "ultron-free"
-LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+
+
+def _ollama_url() -> str:
+    """OLLAMA_HOST as a URL: Ollama itself accepts "127.0.0.1:11434" (no scheme)."""
+    host = (
+        os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
+        or "http://localhost:11434"
+    )
+    return host if "://" in host else f"http://{host}"
+
+
+LOCAL_URL = _ollama_url()
 LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
 _YES = re.compile(
@@ -68,7 +81,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "check_email",
-            "description": "List the user's latest unread Gmail messages (sender, subject, date, preview).",
+            "description": "List the user's latest unread emails (sender, subject, date, preview).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -90,10 +103,11 @@ TOOLS = [
                 "properties": {
                     "location": {
                         "type": "string",
-                        "description": "City or place name, e.g. Hyderabad",
+                        "description": "The town the user named. Leave empty if they named "
+                        "none: their home town is used.",
                     }
                 },
-                "required": ["location"],
+                "required": [],
             },
         },
     },
@@ -174,8 +188,19 @@ def _preview(msg: email.message.Message, limit: int = 300) -> str:
     return ""
 
 
+def _apple_mail() -> bool:
+    """OpenGriot: on a Mac, mail goes through the Mail app unless Gmail keys are set."""
+    return _MAC and not (
+        os.environ.get("GMAIL_ADDRESS") and os.environ.get("GMAIL_APP_PASSWORD")
+    )
+
+
 def check_email(limit: int = 5) -> dict[str, Any]:
     """Latest unread inbox messages. Read-only: nothing is marked as read."""
+    if _apple_mail():
+        from ultron.server import mac_control
+
+        return mac_control.mail_unread(limit)
     addr, pw = _creds()
     limit = max(1, min(int(limit or 5), 10))
     with imaplib.IMAP4_SSL("imap.gmail.com", timeout=20) as imap:
@@ -199,6 +224,10 @@ def check_email(limit: int = 5) -> dict[str, Any]:
 
 
 def send_email(to: str, subject: str, body: str) -> None:
+    if _apple_mail():
+        from ultron.server import mac_control
+
+        return mac_control.mail_send(to, subject, body)
     addr, pw = _creds()
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = addr, to, subject
@@ -238,18 +267,62 @@ _WMO = {
 }
 
 
+def _sans_accents(text: str) -> str:
+    import unicodedata
+
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFD", text.lower())
+        if not unicodedata.combining(c)
+    )
+
+
+def _geocode(location: str) -> dict[str, Any] | None:
+    """A place from Open-Meteo. Its search takes a town name alone, so "Cornimont
+    Vosges France" is tried word by word, and the other words (department, region,
+    country) choose between towns of the same name."""
+    words = [w for w in re.split(r"[,\s]+", location) if w]
+    tries = [location]
+    for n in range(len(words) - 1, 0, -1):
+        tries.append(" ".join(words[:n]))
+    # "Cornimont-Vosges" (the model joins town and department): try the parts too,
+    # after the whole name, so "Saint-Dié" is still found first.
+    if words and "-" in words[0]:
+        parts = words[0].split("-")
+        words = parts[:1] + parts[1:] + words[1:]
+        tries.append(parts[0])
+    for name in dict.fromkeys(tries):
+        geo = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": name, "count": 10, "language": "fr"},
+            timeout=15,
+        ).json()
+        results = geo.get("results") or []
+        if not results:
+            continue
+        rest = {_sans_accents(w) for w in words[len(name.split()) :] if len(w) > 2}
+
+        def score(r: dict[str, Any]) -> int:
+            where = _sans_accents(
+                " ".join(
+                    str(r.get(k, ""))
+                    for k in ("admin1", "admin2", "admin3", "country", "postcodes")
+                )
+            )
+
+            return sum(w in where for w in rest)
+
+        return max(results, key=score)  # ties keep Open-Meteo's order (biggest first)
+    return None
+
+
 def get_weather(location: str) -> dict[str, Any]:
-    location = str(location or "").strip()[:100]
+    location = str(location or "").strip()[:100] or _ville_maison()
     if not location:
         return {"error": "No location given"}
-    geo = httpx.get(
-        "https://geocoding-api.open-meteo.com/v1/search",
-        params={"name": location, "count": 1, "language": "en"},
-        timeout=15,
-    ).json()
-    if not geo.get("results"):
+    place = _geocode(location)
+    if place is None:
         return {"error": f"Place not found: {location}"}
-    place = geo["results"][0]
     wx = httpx.get(
         "https://api.open-meteo.com/v1/forecast",
         params={
@@ -330,7 +403,7 @@ def web_search(query: str) -> list[dict[str, str]]:
 
 
 _GUARD_INTRO = (
-    "You have tools for live data (get_weather, web_search), Gmail (check_email, draft_email) and "
+    "You have tools for live data (get_weather, web_search), email (check_email, draft_email) and "
     "the user's PC app usage (app_usage), and PC control (open_app, open_website, system_status, close_app, "
     "clean_temp_files, startup_apps, set_startup_app), and Ultron's own browser (browser_open, browser_read, "
     "browser_click, browser_type, browser_key, browser_devtools) for clicking and typing on websites. "
@@ -369,7 +442,10 @@ def _env_disabled(name: str) -> bool:
 
 
 def desktop_control_enabled() -> bool:
-    return not _env_disabled("ULTRON_DISABLE_DESKTOP_CONTROL")
+    # Windows-only (user32): on a Mac importing it crashed every brain call.
+    return sys.platform == "win32" and not _env_disabled(
+        "ULTRON_DISABLE_DESKTOP_CONTROL"
+    )
 
 
 def _bugbounty_enabled() -> bool:
@@ -406,6 +482,10 @@ def _modules() -> tuple[Any, ...]:
         from ultron.server import bugbounty
 
         modules.append(bugbounty)
+    from ultron.server import griot_mcp
+
+    if griot_mcp.CONFIG.exists():  # OpenGriot: the user's MCP connectors
+        modules.append(griot_mcp)
     return tuple(modules)
 
 
@@ -419,18 +499,43 @@ def persona(text: str) -> str:
     return OmniRouteEngine._persona(text)
 
 
-def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
-    r = httpx.post(
-        f"{LOCAL_URL}/v1/chat/completions",
-        json={
-            "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
-        },
-        timeout=120,
-    )
+_THINK = re.compile(r"<think>.*?(</think>|$)", re.S)
+
+
+def _local(messages: list[dict[str, Any]], tools: bool = False) -> dict[str, Any]:
+    """The local model (Ollama). OpenGriot: with tools when asked (on a Mac there
+    is no cloud gateway, so this is the main brain), and without the hidden
+    "thinking" pass that made every reply take several extra seconds."""
+    body: dict[str, Any] = {
+        "model": LOCAL_MODEL,
+        "messages": messages
+        if tools
+        else [m for m in messages if m.get("role") != "tool"],
+        "max_tokens": 700,
+        "reasoning_effort": "none",
+        "think": False,
+    }
+    if tools:
+        body["tools"] = _tools()
+    r = httpx.post(f"{LOCAL_URL}/v1/chat/completions", json=body, timeout=120)
+    if r.status_code >= 400 and tools:  # model without tool support
+        return _local(messages, tools=False)
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]
+    msg = r.json()["choices"][0]["message"]
+    if isinstance(msg.get("content"), str):
+        msg["content"] = _THINK.sub("", msg["content"]).strip()
+    msg.pop("reasoning", None)
+    return msg
+
+
+def _cloud_up() -> bool:
+    """Is the OmniRoute gateway running? It is optional (not installed on a Mac)."""
+    try:
+        host, port = OMNIROUTE.split("://", 1)[-1].split("/")[0].rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=0.3):
+            return True
+    except (OSError, ValueError):
+        return False
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
@@ -443,15 +548,15 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     }
     if tools:
         body["tools"] = _tools()
+    if not _cloud_up():
+        return _local(messages, tools=tools)
     try:
         r = httpx.post(f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60)
         r.raise_for_status()
         return r.json()["choices"][0]["message"]
     except Exception as exc:
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
-        )
-        return _local(messages)
+        logger.warning("Cloud brain failed (%s); using local %s", exc, LOCAL_MODEL)
+        return _local(messages, tools=tools)
 
 
 def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dict]
@@ -466,6 +571,11 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
         "tools": _tools(),
     }
     content, calls = "", {}
+    if not _cloud_up():  # OpenGriot on a Mac: the local model is the brain, with tools
+        msg = _local(messages, tools=True)
+        if msg.get("content") and not msg.get("tool_calls"):
+            yield msg["content"]
+        return msg
     try:
         with httpx.stream(
             "POST", f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60
@@ -501,12 +611,10 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
         if content or calls:
             raise
         logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
+            "Cloud brain stream failed (%s); using local %s", exc, LOCAL_MODEL
         )
-        msg = _local(messages)
-        if msg.get("content"):
+        msg = _local(messages, tools=True)
+        if msg.get("content") and not msg.get("tool_calls"):
             yield msg["content"]
         return msg
     return {
@@ -588,12 +696,18 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                 # Only if the user actually asked for themself ("email my
                 # friend" must not quietly become a mail to the user).
                 if not re.search(
-                    r"\b(me|myself|my (own )?(email|inbox|mail|address)|mujhe|khud)\b",
+                    r"\b(me|myself|my (own )?(email|inbox|mail|address)|mujhe|khud"
+                    r"|moi|moi-même|mon (adresse|mail|e-?mail))\b",
                     said,
                     re.I,
                 ):
                     return "The user did not say who it is for. Ask for the recipient's email address."
-                raw_to = _creds()[0]
+                if _apple_mail():
+                    from ultron.server import mac_control
+
+                    raw_to = mac_control.mail_me()
+                else:
+                    raw_to = _creds()[0]
             to = parseaddr(raw_to)[1]
             if not _EMAIL_RE.match(to) or _PLACEHOLDER.search(to):
                 return (
@@ -767,8 +881,161 @@ def _oublie_voix() -> str:
     return "Je n'ai pas encore appris ta voix, il n'y a rien à oublier."
 
 
+_CIEL_FR = {
+    "clear": "un ciel dégagé",
+    "mainly clear": "un ciel plutôt dégagé",
+    "partly cloudy": "un ciel partiellement nuageux",
+    "overcast": "un ciel couvert",
+    "fog": "du brouillard",
+    "light drizzle": "une petite bruine",
+    "drizzle": "de la bruine",
+    "heavy drizzle": "une forte bruine",
+    "light rain": "une pluie faible",
+    "rain": "de la pluie",
+    "heavy rain": "une forte pluie",
+    "light snow": "un peu de neige",
+    "snow": "de la neige",
+    "heavy snow": "beaucoup de neige",
+    "rain showers": "des averses",
+    "violent rain showers": "de violentes averses",
+    "thunderstorm": "de l'orage",
+    "thunderstorm with hail": "de l'orage avec de la grêle",
+}
+
+
+_VILLE_FILE = Path.home() / ".openjarvis" / "griot-ville.json"
+
+
+def _retiens_ville(ville: str) -> str | None:
+    ville = ville.strip(" ?!.,")
+    try:
+        if _geocode(ville) is None:
+            return None  # "je suis en retard": not a town, let the model answer
+    except Exception:
+        return None
+    _VILLE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _VILLE_FILE.write_text(
+        json.dumps({"ville": ville}, ensure_ascii=False), encoding="utf-8"
+    )
+    return f"C'est noté, tu es à {ville.split()[0].split(',')[0]}. " + _meteo_fr(ville)
+
+
+def _ville_maison() -> str:
+    """Griot's home town: GRIOT_VILLE / ULTRON_HOME_CITY, else the city of the
+    Mac's time zone (Europe/Paris -> Paris). Nothing leaves the Mac to find it."""
+    for key in ("GRIOT_VILLE", "ULTRON_HOME_CITY"):
+        if os.environ.get(key, "").strip():
+            return os.environ[key].strip()
+    try:
+        ville = json.loads(_VILLE_FILE.read_text(encoding="utf-8")).get("ville", "")
+        if ville:
+            return ville
+    except (OSError, ValueError):
+        pass
+    zone = os.path.realpath("/etc/localtime").split("zoneinfo/")[-1]
+    if "/" not in zone or zone.startswith(("Etc/", "UTC")):
+        return ""
+    return zone.split("/")[-1].replace("_", " ")
+
+
+def _deg(x: Any) -> str:
+    return (
+        f"{round(x)} degré{'s' if abs(round(x)) > 1 else ''}" if x is not None else "?"
+    )
+
+
+def _meteo_fr(ville: str = "", demain: bool = False) -> str:
+    """Griot gives the weather in French, straight from Open-Meteo (no model)."""
+    ville = (ville or "").strip(" ?!.")
+    if ville.lower() in ("demain", "aujourd'hui", "ce soir", "ce matin"):
+        demain, ville = demain or ville.lower() == "demain", ""
+    ville = ville or _ville_maison()
+    if not ville:
+        return "Pour quelle ville ? Dis par exemple : quel temps fait-il à Paris ?"
+    try:
+        w = get_weather(ville)
+    except Exception:
+        return (
+            "Je n'arrive pas à joindre le service météo. Vérifie ta connexion internet."
+        )
+    if "error" in w:
+        return f"Je ne trouve pas la ville « {ville} »."
+    nom = w["place"].split(",")[0]
+    if demain:
+        t = w["tomorrow"]
+        return (
+            f"Demain à {nom}, {_CIEL_FR.get(t['sky'], 'un temps variable')}, "
+            f"entre {_deg(t['min_c'])} et {_deg(t['max_c'])}."
+        )
+    now, today = w["now"], w["today"]
+    out = (
+        f"À {nom}, il fait {_deg(now['temp_c'])} avec {_CIEL_FR.get(now['sky'], 'un temps variable')}."
+        f" Aujourd'hui, entre {_deg(today['min_c'])} et {_deg(today['max_c'])}"
+    )
+    pluie = today.get("rain_chance_pct")
+    out += f", {pluie} % de risque de pluie." if pluie is not None else "."
+    return out
+
+
+def _qui(sender: str) -> str:
+    name, addr = parseaddr(sender)
+    return (name or addr or sender or "quelqu'un").strip().strip('"')
+
+
+def _mails_fr() -> str:
+    """Griot reads the unread mail aloud, straight from the inbox (no model)."""
+    try:
+        box = check_email(3)
+    except Exception as exc:  # Mail not allowed yet, Gmail not set up...
+        return str(exc)
+    total, msgs = box.get("unread_total", 0), box.get("messages", [])
+    if not total:
+        return "Tu n'as aucun mail non lu."
+    out = [
+        f"Tu as {total} mail{'s' if total > 1 else ''} non lu{'s' if total > 1 else ''}."
+    ]
+    for i, m in enumerate(msgs):
+        debut = "Le plus récent vient de" if i == 0 else "Ensuite,"
+        out.append(f"{debut} {_qui(m.get('from', ''))} : « {m.get('subject', '')} ».")
+    return " ".join(out)
+
+
 _NFR = r"(\d{1,3})\s*(%|pour ?cent)?"
 _INSTANT_FR: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(
+            r"(je suis|j'habite|je vis|j'vis|on est|nous sommes|ma ville (c'est|est)) "
+            r"(à |a |au |aux |en |dans |sur )(?P<ville>[\w' ,-]{2,60}?)[ ?!.]*",
+            re.I,
+        ),
+        lambda m: _retiens_ville(m.group("ville")),
+    ),
+    (
+        re.compile(
+            r"(quel temps (fait-il|il fait|va-t-il faire|fera-t-il|il va faire)"
+            r"|(c'est quoi |donne(-moi)? |dis(-moi)? |et )?la m[ée]t[ée]o|il fait (froid|chaud|beau) dehors"
+            r"|(est-ce qu')?il (pleut|va pleuvoir))"
+            r"( (aujourd'hui|maintenant|ce matin|cet apr[èe]s-midi|ce soir|(?P<demain>demain)))?"
+            r"( (à|a|sur|pour|de|du) (?P<ville>[\w' -]{2,40}?))?"
+            r"( (aujourd'hui|maintenant|ce matin|ce soir|(?P<demain2>demain)))?[ ?!.]*",
+            re.I,
+        ),
+        lambda m: _meteo_fr(
+            m.group("ville") or "", bool(m.group("demain") or m.group("demain2"))
+        ),
+    ),
+    (
+        re.compile(
+            r"(((lis|montre|donne|r[ée]sume)(-| )moi |(quels? sont|c'est quoi|v[ée]rifie) )?"
+            r"(mes|les) (nouveaux )?(e-?)?mails?( non lus)?"
+            r"|(est-ce que |est-ce qu')?(j'ai|tu as) (re[çc]u )?(des|de nouveaux|un) (e-?)?mails?"
+            r"|(qu'est-ce que |quoi de neuf |du nouveau )?dans (ma|mes) bo[iî]tes? "
+            r"(mail|aux lettres|de r[ée]ception))"
+            r"( (de|du|ce|cette|d'aujourd'hui) ?\w*)?[ ?!.]*",
+            re.I,
+        ),
+        lambda m: _mails_fr(),
+    ),
     (
         re.compile(r"(oublie|efface|supprime) ma voix", re.I),
         lambda m: _oublie_voix(),
@@ -982,12 +1249,14 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 
 def _instant(conv: str, said: str) -> str | None:
-    text = _FILLER.sub("", said.strip())
+    text = _FILLER.sub("", said.strip().replace("\u2019", "'"))
     for pat, act in [*_INSTANT_FR, *_INSTANT]:
         m = pat.fullmatch(text)
         if not m:
             continue
         out = act(m)
+        if out is None:
+            continue
         if isinstance(out, str):
             return out
         name, args = out
@@ -1315,12 +1584,19 @@ def _check(request: Request, json_body: bool = False) -> None:
     log, reminders or app usage.
     """
     origin = request.headers.get("origin")
-    if origin is not None and origin not in _ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
-    host = (request.headers.get("host") or "").lower()
-    host = host[: host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
+    raw_host = (request.headers.get("host") or "").lower()
+    host = (
+        raw_host[: raw_host.find("]") + 1]
+        if raw_host.startswith("[")
+        else raw_host.split(":")[0]
+    )
     if host not in _LOCAL_HOSTS:
         raise HTTPException(status_code=403, detail="Host not allowed")
+    # OpenGriot: the packaged app serves the HUD from this same server, so the
+    # HUD's own origin (this local host and port) is allowed too.
+    same_origin = origin is not None and origin.lower() == f"http://{raw_host}"
+    if origin is not None and origin not in _ALLOWED_ORIGINS and not same_origin:
+        raise HTTPException(status_code=403, detail="Origin not allowed")
     if json_body and not request.headers.get("content-type", "").lower().startswith(
         "application/json"
     ):
@@ -1375,6 +1651,45 @@ class _SpeakRequest(BaseModel):
     text: str = Field(max_length=1500)
 
 
+_MAC_VOICE: dict[str, str] = {}
+
+
+def _mac_voice(text: str) -> bytes | None:
+    """OpenGriot: speak with the best French voice installed on this Mac
+    (Premium, then Enhanced, then Thomas) when the online voice is unreachable."""
+    if sys.platform != "darwin":
+        return None
+    import subprocess
+    import tempfile
+
+    from ultron import griot_lang
+
+    if "name" not in _MAC_VOICE:
+        _MAC_VOICE["name"] = griot_lang.best_mac_voice()
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "griot.wav")
+        try:
+            subprocess.run(
+                [
+                    "/usr/bin/say",
+                    "-v",
+                    _MAC_VOICE["name"],
+                    "-o",
+                    out,
+                    "--file-format=WAVE",
+                    "--data-format=LEI16@22050",
+                    griot_lang.speakable(text[:1500]),
+                ],
+                check=True,
+                timeout=60,
+                capture_output=True,
+            )
+            with open(out, "rb") as f:
+                return f.read()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
 @ultron_router.post("/v1/ultron/speak")
 def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
     """Ultron's voice for the HUD: Edge neural voice + metallic effect, as WAV."""
@@ -1385,6 +1700,11 @@ def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
         audio, sr = ultron_voice.synth(req.text)
     except Exception as exc:
         logger.warning("Ultron voice failed: %s", type(exc).__name__)
+        wav = _mac_voice(req.text)  # OpenGriot: a Mac voice rather than the browser's
+        if wav:
+            return Response(
+                wav, media_type="audio/wav", headers={"Cache-Control": "no-store"}
+            )
         raise HTTPException(status_code=503, detail="voice unavailable") from exc
     return Response(
         ultron_voice.wav_bytes(audio, sr),
@@ -1515,6 +1835,31 @@ def ultron_voice_forget(request: Request) -> dict[str, Any]:
     from ultron import voice_id
 
     return {"forgot": voice_id.forget()}
+
+
+@ultron_router.get("/v1/ultron/mcp")
+def ultron_mcp(request: Request, refresh: bool = False) -> dict[str, Any]:
+    """OpenGriot: the MCP connectors, their config and whether each one works."""
+    _check(request)
+    from ultron.server import griot_mcp
+
+    return {
+        "config": griot_mcp.load_config(),
+        "servers": griot_mcp.status(force=refresh),
+    }
+
+
+@ultron_router.put("/v1/ultron/mcp")
+def ultron_mcp_save(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    """OpenGriot: save the MCP connectors, then connect to them and report."""
+    _check(request, json_body=True)
+    from ultron.server import griot_mcp
+
+    try:
+        griot_mcp.save_config(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"config": griot_mcp.load_config(), "servers": griot_mcp.status(force=True)}
 
 
 @ultron_router.get("/v1/ultron/presence")

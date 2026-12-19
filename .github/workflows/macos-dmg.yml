@@ -1,0 +1,145 @@
+# OpenGriot: build OpenGriot.dmg for Macs with Apple silicon and publish it on
+# the "griot-preview" pre-release, so it can be downloaded with one click.
+name: macOS app (OpenGriot.dmg)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'packaging/macos/**'
+      - 'src/**'
+      - 'frontend/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/macos-dmg.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: macos-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Use the reviewed npm toolchain (frontend requires npm 11)
+        run: npm install --global npm@11.19.0
+
+      - name: Build the HUD
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          test -f ../src/ultron/server/static/index.html
+
+      - name: Version
+        id: v
+        run: echo "version=0.1.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build OpenGriot.app and OpenGriot.dmg
+        run: packaging/macos/build_app.sh "${{ steps.v.outputs.version }}" dist-mac
+
+      - name: Check the app installs its Python components
+        run: |
+          APP=dist-mac/OpenGriot.app/Contents
+          cp -R "$APP/Resources/app" /tmp/griot-check
+          cd /tmp/griot-check
+          SETUPTOOLS_SCM_PRETEND_VERSION="${{ steps.v.outputs.version }}" \
+            "$GITHUB_WORKSPACE/$APP/Resources/bin/uv" sync --frozen --no-dev --python 3.12 \
+            --extra desktop --extra ultron-desktop
+          .venv/bin/python -c "import ultron.ultron_desktop, ultron.griot_window, webview, faster_whisper, sounddevice, pystray, edge_tts, onnxruntime; print('imports ok')"
+          # Griot's own window must open, stay up and draw the HUD (WebKit, not Chrome).
+          cat > /tmp/spa.py <<'PY'
+          import http.server, os, sys
+          root = sys.argv[1]
+          class H(http.server.SimpleHTTPRequestHandler):
+              def __init__(self, *a, **k):
+                  super().__init__(*a, directory=root, **k)
+              def send_head(self):
+                  if not os.path.exists(self.translate_path(self.path.split("?")[0])):
+                      self.path = "/index.html"
+                  return super().send_head()
+          http.server.ThreadingHTTPServer(("127.0.0.1", 8765), H).serve_forever()
+          PY
+          .venv/bin/python /tmp/spa.py src/ultron/server/static &
+          S=$!
+          .venv/bin/python -m ultron.griot_window http://127.0.0.1:8765/ultron </dev/null &
+          W=$!
+          for _ in $(seq 1 120); do
+            grep -q "page ready\|did not finish\|probe failed" ~/Library/Logs/OpenGriot/window.log 2>/dev/null && break
+            sleep 1
+          done
+          kill -0 "$W" && echo "window ok"
+          curl -sS -o /dev/null -w "spa answers %{http_code}\n" "http://127.0.0.1:8765/ultron?fenetre=1" || true
+          kill "$W" "$S" || true
+          cat ~/Library/Logs/OpenGriot/window.log
+          grep -q "page ready" ~/Library/Logs/OpenGriot/window.log
+
+      - name: Smoke test Griot's brain and voice on a Mac
+        run: |
+          APP="$GITHUB_WORKSPACE/dist-mac/OpenGriot.app/Contents"
+          export OLLAMA_HOST="http://127.0.0.1:11434" OLLAMA_MODELS=/tmp/griot-models
+          "$APP/Resources/ollama/ollama" serve >/tmp/ollama.log 2>&1 &
+          sleep 5
+          "$APP/Resources/ollama/ollama" pull qwen3.5:2b >/dev/null
+          cd /tmp/griot-check
+          cat > /tmp/smoke.py <<'PY'
+          import time
+          from ultron.server import ultron_brain as b
+          names = [t["function"]["name"] for t in b._tools()]
+          print(len(names), "tools; cloud gateway:", b._cloud_up())
+          for q in ["Dis bonjour en une phrase.", "Quelle heure est-il ?", "Lis mes mails"]:
+              t0 = time.time()
+              msg = b._chat([{"role": "system", "content": "Tu es Griot. Réponds en français, court."},
+                             {"role": "user", "content": q}], tools=True)
+              calls = [c["function"]["name"] for c in msg.get("tool_calls") or []]
+              print(f"{time.time() - t0:.1f}s", q, "->", (msg.get("content") or "")[:120], calls)
+          from ultron import ultron_voice
+          t0 = time.time()
+          try:
+              audio, sr = ultron_voice.synth("Bonjour, je suis Griot.")
+              print(f"online voice ok {len(audio) / sr:.1f}s of audio in {time.time() - t0:.1f}s")
+          except Exception as e:
+              print("online voice failed:", type(e).__name__, e)
+          wav = b._mac_voice("Bonjour, je suis Griot.")
+          print("mac voice:", b._MAC_VOICE.get("name"), len(wav or b""), "bytes")
+          place = b._geocode("cornimont Vosges france")
+          print("geocode:", place and (place["name"], place.get("admin2")))
+          assert place and place.get("admin2") == "Vosges", place
+          print(b._meteo_fr("cornimont Vosges france"))
+          assert wav
+          PY
+          .venv/bin/python /tmp/smoke.py
+          echo "== Audit: every tool once on a Mac"
+          .venv/bin/python "$GITHUB_WORKSPACE/packaging/macos/audit_tools.py" || true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenGriot-${{ steps.v.outputs.version }}
+          path: dist-mac/OpenGriot.dmg
+
+      - name: Publish on the griot-preview pre-release
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Version ${{ steps.v.outputs.version }} (${GITHUB_SHA::7}, ${{ github.ref_name }}). Aperçu : pour Mac à puce Apple (M1 à M4). Voir le README pour l'installation."
+          if ! gh release view griot-preview >/dev/null 2>&1; then
+            gh release create griot-preview --prerelease --title "OpenGriot (aperçu)" --notes "$NOTES" --target "$GITHUB_SHA"
+          else
+            gh release edit griot-preview --notes "$NOTES"
+          fi
+          gh release upload griot-preview dist-mac/OpenGriot.dmg --clobber

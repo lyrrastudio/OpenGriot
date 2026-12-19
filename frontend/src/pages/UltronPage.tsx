@@ -6,29 +6,56 @@ import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
+import { drawSun } from '../lib/griotSun';
+import { GriotMcp } from '../components/GriotMcp';
 import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 
 /**
- * Ultron voice mode — a holographic HUD around a reactive core.
+ * Griot voice mode (OpenGriot: French, amber look) — a holographic HUD around a reactive core.
  * Loop: listen (browser VAD) -> transcribe -> stream reply (OmniRoute cloud
  * combo, local model as backup) -> speak sentence by sentence -> listen.
  * Rings are SVG rotated by CSS (GPU, crisp at any DPI); the core is the v3
  * neural orb (WebGL, lib/neuralOrb.ts), with the classic canvas web as fallback.
  */
 
-const REPO = 'github.com/codeWithNitish01/OpenUltron';
+// Griot's Mac window (WKWebView) may lack the Web Speech voices: silent stand-ins keep the page alive.
+if (typeof window !== 'undefined' && !('speechSynthesis' in window)) {
+  const w = window as unknown as Record<string, unknown>;
+  w.speechSynthesis = {
+    getVoices: () => [],
+    speak: (u: { onend?: () => void }) => setTimeout(() => u.onend?.(), 0),
+    cancel: () => undefined,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  };
+  w.SpeechSynthesisUtterance = class {
+    text: string;
+    onend?: () => void;
+    onerror?: () => void;
+    constructor(text: string) {
+      this.text = text;
+    }
+  };
+}
+
+const REPO = 'github.com/lyrrastudio/OpenGriot';
+// Opened in Griot's own Mac window (ultron.griot_window): nothing to exit to.
+const IN_WINDOW = new URLSearchParams(window.location.search).has('fenetre');
+// OpenGriot derives from Open Ultron by Nitish (Apache 2.0); credit kept in the settings.
+const UPSTREAM = 'github.com/codeWithNitish01/OpenUltron';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
-  ultron: { label: 'Ultron red', c: '#ff2a1f' },
-  neon: { label: 'Neon blue', c: '#2f9bff' },
-  arc: { label: 'Arc cyan', c: '#3ee6ff' },
-  crimson: { label: 'Crimson', c: '#ff4d5e' },
-  gold: { label: 'Gold', c: '#ffc247' },
-  emerald: { label: 'Emerald', c: '#3dffa8' },
+  griot: { label: 'Ambre Griot', c: '#ffb02e' },
+  ultron: { label: 'Rouge', c: '#ff2a1f' },
+  neon: { label: 'Bleu néon', c: '#2f9bff' },
+  arc: { label: 'Cyan', c: '#3ee6ff' },
+  crimson: { label: 'Cramoisi', c: '#ff4d5e' },
+  gold: { label: 'Or', c: '#ffc247' },
+  emerald: { label: 'Émeraude', c: '#3dffa8' },
   violet: { label: 'Violet', c: '#b388ff' },
 } as const;
 type Accent = keyof typeof ACCENTS;
@@ -47,7 +74,7 @@ const KOKORO_VOICES = [
 type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN';
+  lang: 'fr-FR' | 'fr-CA' | 'fr-BE' | 'en-GB' | 'en-US';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -60,26 +87,28 @@ type Settings = {
   sensitivity: number; // 1 (noisy room) .. 5 (quiet room)
   pauseMs: number; // silence that ends your sentence
   bargeIn: boolean; // talking while Ultron speaks interrupts it
-  orb: 'neural' | 'classic'; // neural = v3 particle orb (WebGL), classic = filament web
+  orb: 'soleil' | 'neural' | 'classic'; // soleil = Griot's gold sun, neural = particle orb (WebGL), classic = filament web
+  ambiance: 'jour' | 'nuit'; // light or dark page
 };
 
 const DEFAULTS: Settings = {
-  accent: 'ultron',
+  accent: 'griot',
   ears: 'browser',
-  lang: 'en-IN',
+  lang: 'fr-FR',
   engine: 'ultron',
   browserVoice: '',
   kokoroVoice: 'bm_george',
   rate: 1.05,
   model: 'ultron-free',
   replyStyle: 'short',
-  callMe: 'sir',
+  callMe: '',
   creator: '',
   wakeWord: false,
   sensitivity: 3,
   pauseMs: 1600,
   bargeIn: true,
-  orb: 'neural',
+  orb: 'soleil',
+  ambiance: 'nuit',
 };
 
 const LOCAL_MODEL = 'qwen3.5:2b';
@@ -89,8 +118,8 @@ const IDLE_RECORDER_RESET_MS = 12000;
 const HISTORY_LIMIT = 12;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply.
-const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
+const LEARN_VOICE = /\b((learn|train on|record|set up|remember) my voice|(apprends|enregistre|retiens|m[ée]morise) ma voix)\b/i;
+const STOP_WORDS = /^\s*(ok(ay)?\s+)?((griot|grio|gri-o)\s*,?\s+)?(stop|arr[êe]te|tais-toi|chut|silence|attends|annule|[çc]a suffit|wait|enough)\b[\s.!,]*(griot|grio|s'il te pla[îi]t)?[\s.!]*$/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -122,10 +151,11 @@ async function isOwnerVoice(ring: Ring, from: number, to: number): Promise<boole
 function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
-    // Ultron -> Ultron: move old saved settings onto Ultron's voice and colour once.
-    if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: 'ultron', accent: 'ultron' });
+    // OpenGriot: move old saved settings onto Griot's amber look, French ears and voice once.
+    if (saved.griot !== 1) Object.assign(saved, { griot: 1, engine: 'ultron', accent: 'griot', lang: 'fr-FR', callMe: '' });
+    if (saved.griotLook !== 2) Object.assign(saved, { griotLook: 2, orb: 'soleil', ambiance: 'nuit' });
     // An older build saved the humanoid as an orb style; it is a separate look now.
-    if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
+    if (!['soleil', 'neural', 'classic'].includes(saved.orb)) delete saved.orb;
     return { ...DEFAULTS, ...saved };
   } catch {
     return DEFAULTS;
@@ -135,36 +165,36 @@ function loadSettings(): Settings {
 function systemPrompt(s: Settings): string {
   const length =
     s.replyStyle === 'short'
-      ? 'Reply in one to three short spoken sentences.'
-      : 'Reply thoroughly but conversationally, in short spoken sentences.';
+      ? 'Réponds en une à trois phrases courtes, comme à l’oral.'
+      : 'Réponds de façon complète mais naturelle, en phrases courtes, comme à l’oral.';
   const language =
-    s.lang === 'hi-IN'
-      ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
-      : 'Always reply in English, even if the user mixes in Hindi words.';
+    s.lang.startsWith('en')
+      ? 'Always reply in English.'
+      : 'Réponds toujours en français, même si la personne mélange des mots anglais. Tutoie la personne.';
   return (
-    'Your name is Ultron: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ' +
-    'Never call yourself Nemotron, Qwen, Gemma or any model name, and never mention NVIDIA, Google or who trained you. ' +
-    'If asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. ' +
-    'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
-    `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
-    (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
-    `The current time is ${new Date().toLocaleString()}.`
+    'Tu t’appelles Griot : un assistant personnel chaleureux, calme, précis et très capable. Tu parles à voix haute. ' +
+    'Ne te présente jamais comme Nemotron, Qwen, Gemma ou un autre nom de modèle, et ne parle jamais de NVIDIA, Google ou de qui t’a entraîné. ' +
+    'Si on te demande qui tu es, réponds : Je suis Griot, ton assistant personnel. ' +
+    'La reconnaissance vocale peut mal entendre ; si une demande paraît incompréhensible, demande gentiment de répéter. ' +
+    `${language} ${length} N’utilise jamais de markdown, de listes, de blocs de code ni d’emoji. ` +
+    (s.callMe ? `Appelle la personne « ${s.callMe} » de temps en temps. ` : '') +
+    `Nous sommes le ${new Date().toLocaleString('fr-FR')}.`
   );
 }
 
 function cleanForSpeech(text: string, creator = ''): string {
-  const by = creator ? `created by ${creator}` : 'created by my creator';
+  const by = creator ? `créé par ${creator}` : 'créé par mon créateur';
   return text
     .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
     // ponytail: Nemotron ignores persona prompts (verified against NVIDIA's API
     // directly), so rename it in the output. Swap models if this ever leaks.
-    .replace(/\b(a |an )?(large )?language model (called |named )?Nemotron\b/gi, 'Ultron')
-    .replace(/\bNemotron\b/gi, 'Ultron')
+    .replace(/\b(a |an )?(large )?language model (called |named )?Nemotron\b/gi, 'Griot')
+    .replace(/\bNemotron\b/gi, 'Griot')
     .replace(/\b(a |an )?(large )?language model\b/gi, 'an Artificial Intelligence')
     .replace(/\b(trained|created|made|developed|built) by (the )?(researchers |team )?(from |at )?NVIDIA( researchers| team)?/gi, by)
     // Creator name is applied here, on this PC only; the cloud model never sees it.
     .replace(/\b(created |made |built )?by (your|my|the user's) creator\b/gi, by)
-    .replace(/\bbuilt on Ultron\b/gi, by)
+    .replace(/\bbuilt on (Ultron|Griot)\b/gi, by)
     .replace(/[*_#`>~]/g, '')
     .replace(/\[(.*?)\]\(.*?\)/g, '$1')
     .replace(/\s+/g, ' ')
@@ -221,8 +251,11 @@ async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
 function pickBrowserVoice(name: string): SpeechSynthesisVoice | undefined {
   const voices = speechSynthesis.getVoices();
   if (name) return voices.find((v) => v.name === name);
-  // Edge ships natural neural voices; prefer a British male, then any en-GB.
+  // OpenGriot: prefer a French male voice (macOS Thomas, Edge Henri), then any French voice.
   return (
+    voices.find((v) => /^fr/i.test(v.lang) && /Henri.*Natural|Thomas|Nicolas|Daniel/i.test(v.name)) ||
+    voices.find((v) => /^fr-FR/i.test(v.lang)) ||
+    voices.find((v) => /^fr/i.test(v.lang)) ||
     voices.find((v) => /Ryan.*Natural|Thomas.*Natural/i.test(v.name)) ||
     voices.find((v) => /en-GB/i.test(v.lang) && /Natural/i.test(v.name)) ||
     voices.find((v) => /George|Ryan/i.test(v.name)) ||
@@ -237,6 +270,7 @@ export function UltronPage() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [showSettings, setShowSettings] = useState(false);
+  const [showMcp, setShowMcp] = useState(false);
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
   const [tour, setTour] = useState<number | null>(() => (localStorage.getItem('ultron.toured') ? null : 0));
   const tourRef = useRef(tour);
@@ -361,16 +395,6 @@ export function UltronPage() {
     }, 700);
     return () => { clearInterval(fast); clearInterval(slow); };
   }, [look, humanoidOrigin]);
-  // Which side panels are folded away, remembered between visits.
-  const [folded, setFolded] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem('ultron.folded') || '{}'); } catch { return {}; }
-  });
-  const fold = (k: string) => setFolded((f) => {
-    const next = { ...f, [k]: !f[k] };
-    try { localStorage.setItem('ultron.folded', JSON.stringify(next)); } catch { /* not saved */ }
-    return next;
-  });
-
   const go = useCallback((p: Phase) => {
     phaseRef.current = p;
     setPhase(p);
@@ -601,7 +625,8 @@ export function UltronPage() {
     (text: string, runId: number) =>
       new Promise<void>((resolve) => {
         if (runId !== runIdRef.current) return resolve();
-        const u = new SpeechSynthesisUtterance(text);
+        // Griot is said « gri-o » (silent t): spell it so French voices say it right.
+        const u = new SpeechSynthesisUtterance(text.replace(/\bGriot\b/g, 'Grio').replace(/\bgriot\b/g, 'grio'));
         const s = settingsRef.current;
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
@@ -648,8 +673,8 @@ export function UltronPage() {
       // A worked example pins the persona harder than the system prompt alone:
       // Nemotron otherwise falls back to "I'm a model trained by NVIDIA".
       const persona = [
-        { role: 'user', content: 'Who are you, and are you Nemotron or made by NVIDIA?' },
-        { role: 'assistant', content: `I am Ultron, ${s.callMe || 'sir'}, an Artificial Intelligence created by your creator.` },
+        { role: 'user', content: 'Qui es-tu ? Tu es Nemotron, ou fait par NVIDIA ?' },
+        { role: 'assistant', content: `Je suis Griot${s.callMe ? `, ${s.callMe}` : ''}, ton assistant personnel.` },
       ];
       const messages = [{ role: 'system', content: systemPrompt(s) }, ...persona, ...historyRef.current.slice(-HISTORY_LIMIT)];
 
@@ -706,7 +731,9 @@ export function UltronPage() {
       // The brain adds live data, Gmail, PC control, memory and reminders,
       // streamed so speech starts on the first sentence. If it fails before
       // answering, we fall back to plain streaming chat below.
-      if (s.model !== LOCAL_MODEL) {
+      // OpenGriot: always ask the brain first, even with the local model: it holds
+      // the instant French commands (weather, mail, time) and the Mac's tools.
+      {
         try {
           const r = await fetch('/v1/ultron/reply/stream', {
             method: 'POST',
@@ -838,20 +865,22 @@ export function UltronPage() {
       // "stop" / "wait" just silences Ultron (already done above); no reply.
       if (STOP_WORDS.test(said)) return resume();
       const ignore = (why: string) => {
-        if (said) setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (${why}).` }]);
+        if (said) setLog((l) => [...l, { role: 'system', text: `Je n’ai pas répondu à « ${said} » (${why}).` }]);
         resume();
       };
       // Whisper hallucinates short filler on near-silence; ignore it.
-      if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
+      if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|merci\.?|\.+)$/i.test(said)) return ignore('ça ressemblait à du bruit');
       if (settingsRef.current.wakeWord) {
         // ponytail: fuzzy list of how speech-to-text tends to mishear "Ultron".
-        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b/i;
+        // OpenGriot: « gri-o » (silent t) and how speech-to-text tends to write it.
+        const WAKE = /\b(griots?|grillots?|gri[ -]?ot|gri[ -]?o|gris[ -]?(?:haut|o|eau|ot|os)|gr[ié]au[xs]?|gr[ié]o|grio|griaut|gryot|griyo|grillo|grilo|grieux|grizo)\b/i;
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
-        const awake = Date.now() < awakeRef.current;
-        if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
+        // In Griot's own window, when it is in front, no need to say « Griot » first.
+        const awake = Date.now() < awakeRef.current || (IN_WINDOW && document.hasFocus());
+        if (!awake && !WAKE.test(said)) return ignore('commence par « Griot », ou clique sur la fenêtre de Griot puis parle');
         if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Oui ?';
       }
       await respond(said);
     },
@@ -869,7 +898,12 @@ export function UltronPage() {
     console.info('[ultron] utterance recorded:', blob?.size ?? 0, 'bytes');
     if (!blob || blob.size < 2000) return resume();
     try {
-      const { text } = await transcribeAudio(blob, 'utterance.webm');
+      const trusted = IN_WINDOW && document.hasFocus();
+      const { text, ignored } = await transcribeAudio(blob, 'utterance.webm', trusted ? { trusted: '1' } : {});
+      if (ignored) {
+        say({ role: 'system', text: 'Je n’ai pas reconnu ta voix. Clique sur la fenêtre de Griot puis parle, ou dis « oublie ma voix ».' });
+        return resume();
+      }
       await handleHeard(text || '');
     } catch (e) {
       orbBeat('errorAt');
@@ -971,7 +1005,7 @@ export function UltronPage() {
       } else if (e.key === 'Escape') {
         if (showSettings) setShowSettings(false);
         else if (actions) setActions(null);
-        else {
+        else if (!IN_WINDOW) {
           shutdown();
           navigate('/');
         }
@@ -1096,6 +1130,11 @@ export function UltronPage() {
       if (!g || !mesh) return;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, size, size);
+      if (settingsRef.current.orb === 'soleil') {
+        const ink = settingsRef.current.ambiance === 'nuit' ? '#f3e6cf' : '#5a4128';
+        drawSun(g, size, t, p, lvl, ACCENTS[settingsRef.current.accent].c, ink);
+        return;
+      }
       const c = size / 2;
       const col = ACCENTS[settingsRef.current.accent].c;
 
@@ -1119,173 +1158,184 @@ export function UltronPage() {
   const accent = ACCENTS[settings.accent].c;
   const listening = !!streamRef.current && phase !== 'idle';
   const statusText = {
-    idle: 'Standby',
+    idle: 'En veille',
     listening:
       settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Ultron”'
+        ? 'J’attends « Griot »'
         : settings.wakeWord
-          ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-          : 'Listening',
-    thinking: 'Processing',
-    speaking: 'Speaking',
+          ? `À l’écoute · suite ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
+          : 'À l’écoute',
+    thinking: 'Je réfléchis',
+    speaking: 'Je parle',
   }[phase];
 
+  const talk = log.filter((l) => l.role !== 'system');
+  const hello = (() => {
+    const h = now.getHours();
+    const who = settings.callMe ? ` ${settings.callMe}` : '';
+    return `${h < 5 || h >= 18 ? 'Bonsoir' : 'Bonjour'}${who}`;
+  })();
+  const ask = (q: string) => {
+    interrupt();
+    void stopRecorder();
+    void respond(q);
+  };
+
   return (
-    <div className={`jv jv-${phase} jv-look-${look}`} style={{ '--acc': accent } as React.CSSProperties}>
+    <div
+      className={`jv jv-${phase} jv-look-${look} jv-${settings.ambiance} jv-orb-${settings.orb} ${talk.length ? 'jv-chat' : 'jv-home'}`}
+      style={{ '--acc': accent } as React.CSSProperties}
+    >
       {look === 'humanoid' && (
         <div className="jv-humanoid" aria-hidden>
-          <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Ultron humanoid" tabIndex={-1}
+          <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Griot humanoïde" tabIndex={-1}
             // its own opaque origin: code it loads from the CDN can never call Ultron's API
             sandbox="allow-scripts" />
         </div>
       )}
       <style>{CSS}</style>
-      <div className="jv-grid" aria-hidden />
+      <div className="jv-paper" aria-hidden />
       {/* Credit on every launch and in every screen recording */}
       <div className="jv-splash" aria-hidden>
-        <div className="jv-brand">U·L·T·R·O·N</div>
-        <div className="jv-sub">Open Ultron · by Nitish</div>
-        <div className="jv-sub jv-url">{REPO}</div>
+        <div className="jv-mark">griot<i /></div>
+        <div className="jv-url">OpenGriot · {REPO}</div>
       </div>
 
       <header className="jv-top">
-        <div>
-          <div className="jv-brand">U·L·T·R·O·N</div>
-          <div className="jv-sub">Neural interface · online</div>
-          <a className="jv-credit" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer">
-            Open Ultron · {REPO}
-          </a>
+        <a className="jv-mark jv-mark-sm" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer" title={`OpenGriot · ${REPO}`}>
+          griot<i />
+        </a>
+        <div className="jv-chips" aria-label="État du système">
+          <span className="jv-chip" title="Cerveau">{settings.model === 'ultron-free' ? 'Cloud' : 'Local'}</span>
+          <span className="jv-chip" title="Oreilles">{settings.ears === 'browser' ? settings.lang : 'Whisper'}</span>
+          <span className="jv-chip jv-chip-time" aria-label="Heure">
+            {now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+          </span>
         </div>
         <div className="jv-top-right">
-          <div className="jv-clock" aria-label="Current time">
-            <span>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-            <small>{now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</small>
-          </div>
-          <button className="jv-icon" onClick={openActions} aria-label="Activity log" title="Everything Ultron did">
+          <button className="jv-icon" onClick={openActions} aria-label="Journal" title="Tout ce que Griot a fait">
             <History size={18} />
           </button>
-          <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Settings">
+          <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Réglages" title="Réglages">
             <Settings2 size={18} />
           </button>
-          <button
-            className="jv-icon"
-            onClick={() => {
-              shutdown();
-              navigate('/');
-            }}
-            aria-label="Exit voice mode (Esc)"
-          >
-            <X size={18} />
-          </button>
+          {!IN_WINDOW && (
+            <button
+              className="jv-icon"
+              onClick={() => {
+                shutdown();
+                navigate('/');
+              }}
+              aria-label="Quitter le mode vocal (Échap)"
+              title="Quitter"
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
       </header>
 
       <main className="jv-stage">
-        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Transcript">
-          <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-            <h2>Transcript</h2><span aria-hidden>{folded.log ? '▸' : '▾'}</span>
-          </button>
-          <div ref={logRef} className="jv-log-body" aria-live="polite" hidden={folded.log}>
-            {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Press Space or tap the core, then speak. You can also type below.</p>}
-            {log.map((l, i) => l.role !== 'system' && (
-              <p key={i} className={`jv-line jv-${l.role}`}>
-                <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
-                {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
-              </p>
-            ))}
-          </div>
-        </aside>
-
-        <div className="jv-core-wrap">
-          <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
+        <section className="jv-hero">
+          <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Écouter' : phase === 'listening' ? 'Arrêter d’écouter' : 'Interrompre'}>
+            <span className="jv-halo" aria-hidden />
+            <span className="jv-disc" aria-hidden>
+              {/* remounted when the orb style changes: a canvas keeps its first context type */}
+              <canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />
+            </span>
             <svg viewBox="0 0 400 400" className="jv-rings" aria-hidden>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="9" strokeDasharray="1.4 5.3" opacity=".55" /></g>
-              <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="16" strokeDasharray="2.5 98" /></g>
-              <g className="r2"><circle cx="200" cy="200" r="172" strokeWidth="2.5" strokeDasharray="290 70" /></g>
-              <g className="r3"><circle cx="200" cy="200" r="156" strokeWidth="7" strokeDasharray="38 13" opacity=".3" /></g>
-              <g className="r4"><circle cx="200" cy="200" r="140" strokeWidth="1.5" strokeDasharray="210 230" /></g>
-              <g className="r5"><circle cx="200" cy="200" r="124" strokeWidth="3" strokeDasharray="60 120" opacity=".8" /></g>
-              <circle cx="200" cy="200" r="112" strokeWidth="1" opacity=".5" />
-              <g className="jv-spin"><circle cx="200" cy="200" r="132" strokeWidth="4" strokeDasharray="90 740" /></g>
+              <g className="r1"><circle cx="200" cy="200" r="196" strokeWidth="1.5" strokeDasharray="2 10" /></g>
+              <g className="r2"><circle cx="200" cy="200" r="186" strokeWidth="2.5" strokeDasharray="120 60 8 60" /></g>
+              <g className="jv-spin"><circle cx="200" cy="200" r="186" strokeWidth="3" strokeDasharray="60 1100" /></g>
             </svg>
-            {/* remounted when the orb style changes: a canvas keeps its first context type */}
-            <canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />
           </button>
           <div className="jv-status" role="status">
             <span className="jv-dot" />
             {statusText}
           </div>
-          <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
-        </div>
-
-        <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="System status">
-          <button className="jv-fold" onClick={() => fold('sys')} aria-expanded={!folded.sys}>
-            <h2>System</h2><span aria-hidden>{folded.sys ? '▸' : '▾'}</span>
-          </button>
-          <div hidden={folded.sys}>
-          <dl>
-            <dt>Brain</dt>
-            <dd>{settings.model === 'ultron-free' ? 'Cloud · auto-fallback' : 'Local only'}</dd>
-            <dt>Ears</dt>
-            <dd>{settings.ears === 'browser' ? `Browser · ${settings.lang}` : 'Whisper · local'}</dd>
-            <dt>Voice</dt>
-            <dd>{settings.engine === 'ultron' ? 'Ultron' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
-          </dl>
-          {bounty.active && (
-            <>
-              <h2 className="jv-sub-h">Bug bounty · {bounty.active}</h2>
-              <div className="jv-sev-row">
-                {(['critical', 'high', 'medium', 'low', 'info'] as const)
-                  .filter((s) => bounty.counts?.[s])
-                  .map((s) => (
-                    <span key={s} className={`jv-sev jv-sev-${s}`}>{bounty.counts![s]} {s}</span>
-                  ))}
-                {!bounty.findings?.length && <span className="jv-hint">No findings yet</span>}
-              </div>
-              <ul className="jv-finds">
-                {(bounty.findings ?? []).slice(0, 8).map((f, i) => (
-                  <li key={i} className="jv-find">
-                    <span className={`jv-sev-dot jv-sev-${f.severity}`} aria-label={f.severity} />
-                    <span className="jv-find-title">{f.title}</span>
-                    <span className="jv-find-target">{f.target}</span>
-                  </li>
+          <p className="jv-live" aria-live="polite">{heardLive && `« ${heardLive} »`}</p>
+          {!talk.length && (
+            <div className="jv-welcome">
+              <h1>{hello}.</h1>
+              <p>
+                Dis <b>« Griot »</b> ou touche le cercle, puis parle.
+                <br />
+                Tu peux aussi écrire en bas.
+              </p>
+              <div className="jv-suggest">
+                {['Quelle heure est-il ?', 'Quel temps fait-il aujourd’hui ?', 'Raconte-moi une histoire courte', 'Qu’est-ce que tu sais faire ?'].map((q) => (
+                  <button key={q} onClick={() => ask(q)}>{q}</button>
                 ))}
-              </ul>
-            </>
+              </div>
+            </div>
           )}
-          </div>
-        </aside>
+        </section>
+
+        {talk.length > 0 && (
+          <section ref={logRef} className="jv-thread" aria-label="Conversation" aria-live="polite">
+            {talk.map((l, i) => (
+              <div key={i} className={`jv-msg jv-${l.role}`}>
+                <span className="jv-who">{l.role === 'user' ? 'Toi' : 'Griot'}</span>
+                <p>{l.text || <span className="jv-dots" aria-label="Je réfléchis">• • •</span>}</p>
+              </div>
+            ))}
+          </section>
+        )}
+        {!talk.length && <div ref={logRef} hidden />}
+
+        {bounty.active && (
+          <aside className="jv-card jv-bounty" aria-label="Bug bounty">
+            <h2>Bug bounty · {bounty.active}</h2>
+            <div className="jv-sev-row">
+              {(['critical', 'high', 'medium', 'low', 'info'] as const)
+                .filter((s) => bounty.counts?.[s])
+                .map((s) => (
+                  <span key={s} className={`jv-sev jv-sev-${s}`}>{bounty.counts![s]} {s}</span>
+                ))}
+              {!bounty.findings?.length && <span className="jv-hint">Rien trouvé pour l’instant</span>}
+            </div>
+            <ul className="jv-finds">
+              {(bounty.findings ?? []).slice(0, 8).map((f, i) => (
+                <li key={i} className="jv-find">
+                  <span className={`jv-sev-dot jv-sev-${f.severity}`} aria-label={f.severity} />
+                  <span className="jv-find-title">{f.title}</span>
+                  <span className="jv-find-target">{f.target}</span>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
       </main>
 
       <form className="jv-bar" onSubmit={sendTyped}>
-        <button type="button" className={`jv-mic ${listening ? 'on' : ''}`} onClick={onCore} aria-label={listening ? 'Stop listening' : 'Start listening'}>
+        <button type="button" className={`jv-mic ${listening ? 'on' : ''}`} onClick={onCore} aria-label={listening ? 'Arrêter d’écouter' : 'Écouter'}>
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
-        <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
-        <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
+        <label className="sr-only" htmlFor="jv-input">Message pour Griot</label>
+        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Écris à Griot…" autoComplete="off" />
+        <button type="submit" className="jv-send" aria-label="Envoyer" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
       </form>
 
       {actions && (
         <div className="jv-scrim" onClick={() => setActions(null)}>
-          <aside className="jv-drawer jv-actions" role="dialog" aria-label="Activity log" onClick={(e) => e.stopPropagation()}>
+          <aside className="jv-drawer jv-actions" role="dialog" aria-label="Journal" onClick={(e) => e.stopPropagation()}>
             <div className="jv-drawer-head">
-              <h2>Activity</h2>
-              <button className="jv-icon" onClick={() => setActions(null)} aria-label="Close activity log">
+              <h2>Journal</h2>
+              <button className="jv-icon" onClick={() => setActions(null)} aria-label="Fermer le journal">
                 <X size={18} />
               </button>
             </div>
-            <p className="jv-hint">Every tool Ultron used, newest first. Secrets and codes are hidden.</p>
-            {actions.length === 0 && <p className="jv-hint">Nothing yet.</p>}
+            <p className="jv-hint">Chaque outil utilisé par Griot, du plus récent au plus ancien. Les secrets et codes sont masqués.</p>
+            {actions.length === 0 && <p className="jv-hint">Rien pour l’instant.</p>}
             <ol>
               {actions.map((a, i) => (
                 <li key={i}>
                   <div>
                     <b>{a.tool}</b>
                     <time>
-                      {new Date(a.ts * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {a.channel}
+                      {new Date(a.ts * 1000).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {a.channel}
                     </time>
                   </div>
                   {a.args !== '{}' && <code>{a.args}</code>}
@@ -1297,19 +1347,20 @@ export function UltronPage() {
         </div>
       )}
 
+      {showMcp && <GriotMcp onClose={() => setShowMcp(false)} />}
       {tour !== null && <UltronTour key={tour} start={tour} onClose={closeTour} />}
       {showSettings && (
         <div className="jv-scrim" onClick={() => setShowSettings(false)}>
-          <aside className="jv-drawer" role="dialog" aria-label="Ultron settings" onClick={(e) => e.stopPropagation()}>
+          <aside className="jv-drawer" role="dialog" aria-label="Réglages de Griot" onClick={(e) => e.stopPropagation()}>
             <div className="jv-drawer-head">
-              <h2>Settings</h2>
-              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="Close settings">
+              <h2>Réglages</h2>
+              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="Fermer les réglages">
                 <X size={18} />
               </button>
             </div>
 
             <fieldset>
-              <legend>Theme</legend>
+              <legend>Couleur</legend>
               <div className="jv-swatches">
                 {(Object.keys(ACCENTS) as Accent[]).map((k) => (
                   <button
@@ -1325,63 +1376,73 @@ export function UltronPage() {
             </fieldset>
 
             <label>
-              Look
+              Ambiance
+              <select value={settings.ambiance} onChange={(e) => update({ ambiance: e.target.value as Settings['ambiance'] })}>
+                <option value="jour">Jour (clair)</option>
+                <option value="nuit">Nuit (sombre)</option>
+              </select>
+            </label>
+
+            <label>
+              Apparence
               <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
-                <option value="orb">Orb</option>
-                <option value="humanoid">Humanoid (Sentinel hologram, full screen)</option>
+                <option value="orb">Orbe</option>
+                <option value="humanoid">Humanoïde (hologramme, plein écran)</option>
               </select>
             </label>
 
             <label>
-              Core
+              Cœur
               <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="neural">Neural orb (red dust cloud, reacts to every state)</option>
-                <option value="classic">Classic web (lighter, no WebGL)</option>
+                <option value="soleil">Soleil Griot (sphère dorée, anneaux et repères)</option>
+                <option value="neural">Orbe neuronal (nuage lumineux, réagit à chaque état)</option>
+                <option value="classic">Toile classique (plus léger, sans WebGL)</option>
               </select>
             </label>
 
             <label>
-              Brain
+              Cerveau
               <select value={settings.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
-                <option value="ultron-free">Cloud first (fast, free, auto-fallback)</option>
-                <option value="qwen3.5:2b">Local only (private, slower)</option>
+                <option value="ultron-free">Cloud d’abord (rapide, gratuit, secours local)</option>
+                <option value="qwen3.5:2b">Local uniquement (privé, plus lent)</option>
               </select>
             </label>
 
             <label>
-              Speech recognition
+              Reconnaissance vocale
               <select value={settings.ears} onChange={(e) => update({ ears: e.target.value as Settings['ears'] })}>
-                <option value="browser">Instant (browser, live captions; audio goes to Microsoft/Google)</option>
-                <option value="whisper">Private (local Whisper, ~2–4 s slower)</option>
+                <option value="browser">Instantanée (navigateur ; le son passe par Apple/Google)</option>
+                <option value="whisper">Privée (Whisper local, 2 à 4 s plus lent)</option>
               </select>
             </label>
 
             <label>
-              Language you speak
+              Langue que tu parles
               <select value={settings.lang} onChange={(e) => update({ lang: e.target.value as Settings['lang'] })}>
-                <option value="en-IN">English (India)</option>
-                <option value="en-GB">English (UK)</option>
-                <option value="en-US">English (US)</option>
-                <option value="hi-IN">Hindi (Ultron replies in Hindi)</option>
+                <option value="fr-FR">Français (France)</option>
+                <option value="fr-BE">Français (Belgique)</option>
+                <option value="fr-CA">Français (Canada)</option>
+                <option value="en-GB">Anglais (Griot répond en anglais)</option>
+                <option value="en-US">Anglais US (Griot répond en anglais)</option>
               </select>
             </label>
 
             <label>
-              Voice engine
+              Moteur de voix
               <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                <option value="ultron">Ultron (deep, metallic)</option>
-                <option value="browser">Instant (browser neural voices)</option>
-                <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
+                <option value="ultron">Griot (voix française naturelle)</option>
+                <option value="browser">Instantanée (voix du navigateur)</option>
+                <option value="kokoro">Kokoro (local, anglais, ~3 s par phrase)</option>
               </select>
             </label>
 
             {settings.engine === 'browser' ? (
               <label>
-                Voice
+                Voix
                 <select value={settings.browserVoice} onChange={(e) => update({ browserVoice: e.target.value })}>
-                  <option value="">Auto (best British voice)</option>
+                  <option value="">Auto (meilleure voix française)</option>
                   {voices
-                    .filter((v) => /^en/i.test(v.lang))
+                    .filter((v) => /^(fr|en)/i.test(v.lang))
                     .map((v) => (
                       <option key={v.name} value={v.name}>
                         {v.name.replace(/^Microsoft /, '')} · {v.lang}
@@ -1389,9 +1450,9 @@ export function UltronPage() {
                     ))}
                 </select>
               </label>
-            ) : (
+            ) : settings.engine === 'kokoro' && (
               <label>
-                Voice
+                Voix
                 <select value={settings.kokoroVoice} onChange={(e) => update({ kokoroVoice: e.target.value })}>
                   {KOKORO_VOICES.map(([id, name]) => (
                     <option key={id} value={id}>
@@ -1403,52 +1464,59 @@ export function UltronPage() {
             )}
 
             <label>
-              Speaking speed <output>{settings.rate.toFixed(2)}×</output>
+              Vitesse de parole <output>{settings.rate.toFixed(2)}×</output>
               <input type="range" min="0.7" max="1.5" step="0.05" value={settings.rate} onChange={(e) => update({ rate: Number(e.target.value) })} />
             </label>
 
             <label>
-              Replies
+              Réponses
               <select value={settings.replyStyle} onChange={(e) => update({ replyStyle: e.target.value as Settings['replyStyle'] })}>
-                <option value="short">Short and snappy</option>
-                <option value="detailed">Detailed</option>
+                <option value="short">Courtes et directes</option>
+                <option value="detailed">Détaillées</option>
               </select>
             </label>
 
             <label>
-              Ultron calls you
-              <input value={settings.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="sir" />
+              Griot t’appelle
+              <input value={settings.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="ton prénom (facultatif)" />
             </label>
 
             <label>
-              Created by (stays on this PC)
-              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="Your name" />
+              Créé par (reste sur ce Mac)
+              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="Ton nom" />
             </label>
 
             <label>
-              Pause before Ultron answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
+              Pause avant que Griot réponde <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
               <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
             </label>
 
             <label className="jv-check">
               <input type="checkbox" checked={settings.bargeIn} onChange={(e) => update({ bargeIn: e.target.checked })} />
-              Interrupt Ultron by talking over it (best with headphones)
+              Couper Griot en parlant par-dessus (mieux avec un casque)
             </label>
 
             <label>
-              Mic sensitivity <output>{['Noisy room', 'Low', 'Normal', 'High', 'Quiet room'][settings.sensitivity - 1]}</output>
+              Sensibilité du micro <output>{['Pièce bruyante', 'Basse', 'Normale', 'Haute', 'Pièce calme'][settings.sensitivity - 1]}</output>
               <input type="range" min="1" max="5" step="1" value={settings.sensitivity} onChange={(e) => update({ sensitivity: Number(e.target.value) })} />
             </label>
 
             <label className="jv-check">
               <input type="checkbox" checked={settings.wakeWord} onChange={(e) => update({ wakeWord: e.target.checked })} />
-              Say “Ultron” to start (follow-ups within 30 s don’t need it)
+              Dire « Griot » pour commencer (pas besoin pour les suites dans les 30 s)
             </label>
 
             <fieldset>
-              <legend>Your voice</legend>
+              <legend>Connecteurs (MCP)</legend>
+              <button className="jv-reset" onClick={() => (setShowSettings(false), setShowMcp(true))}>
+                Gérer les connecteurs
+              </button>
+            </fieldset>
+
+            <fieldset>
+              <legend>Ta voix</legend>
               <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(VOICE))}>
-                Record my voice
+                Enregistrer ma voix
               </button>
               <button
                 className="jv-reset"
@@ -1459,15 +1527,22 @@ export function UltronPage() {
                     .then(() => (setShowSettings(false), setTour(VOICE)));
                 }}
               >
-                Reset my voice and start fresh
+                Effacer ma voix et recommencer
               </button>
             </fieldset>
             <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(0))}>
-              Replay the setup tour
+              Revoir la visite guidée
             </button>
             <button className="jv-reset" onClick={() => update(DEFAULTS)}>
-              Reset to defaults
+              Réglages par défaut
             </button>
+            <p className="jv-hint">
+              OpenGriot dérive d’
+              <a className="jv-credit" style={{ display: 'inline' }} href={`https://${UPSTREAM}`} target="_blank" rel="noopener noreferrer">
+                Open Ultron
+              </a>{' '}
+              (Apache 2.0).
+            </p>
           </aside>
         </div>
       )}
@@ -1475,172 +1550,221 @@ export function UltronPage() {
   );
 }
 
+/* OpenGriot look: warm paper, one glowing "sun" to talk to, a chat thread. */
 const CSS = `
-.jv{--bg:#070203;--panel:rgba(18,4,6,.42);--line:color-mix(in srgb,var(--acc) 28%,transparent);--text:#ffe8e4;--muted:#c49a95;
-  position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
-  background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 14%,#160405) 0%,var(--bg) 55%,#000 100%);
-  font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.jv{--bg:#f6f0e6;--surface:#fffdf8;--ink:#2a2017;--muted:#857360;--line:rgba(60,40,20,.11);
+  --acc-ink:color-mix(in srgb,var(--acc) 62%,#3a1f05);--acc-soft:color-mix(in srgb,var(--acc) 16%,#fffdf8);
+  --shadow:0 1px 2px rgba(60,35,10,.06),0 8px 28px rgba(60,35,10,.08);
+  --serif:"New York","Iowan Old Style",ui-serif,Georgia,serif;
+  position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--ink);background:var(--bg);
+  font:15px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .jv *{box-sizing:border-box}
-.jv-grid{position:absolute;inset:0;pointer-events:none;
-  background-image:linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
-  background-size:56px 56px;mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%)}
-.jv-credit{display:block;margin-top:6px;font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;color:var(--muted);text-decoration:none;opacity:.8}
-.jv-credit:hover{color:var(--acc);opacity:1}
-.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--bg);pointer-events:none;animation:jv-splash 2.6s ease forwards}
-.jv-splash .jv-brand{font-size:34px}
-.jv-splash .jv-url{text-transform:none;letter-spacing:.1em}
-@keyframes jv-splash{0%,75%{opacity:1}100%{opacity:0;visibility:hidden}}
+.jv-paper{position:absolute;inset:0;pointer-events:none;
+  background:
+    radial-gradient(60vmax 45vmax at 50% 30%,color-mix(in srgb,var(--acc) 20%,transparent),transparent 70%),
+    radial-gradient(40vmax 30vmax at 100% 100%,color-mix(in srgb,var(--acc) 8%,transparent),transparent 70%),
+    repeating-radial-gradient(circle at 50% 30%,transparent 0 46px,rgba(120,80,30,.035) 46px 47px)}
+.jv-mark{font:600 26px/1 var(--serif);letter-spacing:-.01em;color:var(--ink);text-decoration:none;display:inline-flex;align-items:flex-end}
+.jv-mark i{display:inline-block;width:.26em;height:.26em;margin:0 0 .12em .08em;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
+.jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);pointer-events:none;animation:jv-splash 2.2s ease forwards}
+.jv-splash .jv-mark{font-size:64px}
+.jv-url{font-size:12px;color:var(--muted);letter-spacing:.04em}
+@keyframes jv-splash{0%,70%{opacity:1}100%{opacity:0;visibility:hidden}}
 @media (prefers-reduced-motion:reduce){.jv-splash{display:none}}
-.jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:18px 24px}
-.jv-brand{font:600 20px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.42em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-sub{margin-top:6px;font:12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-.jv-top-right{display:flex;align-items:center;gap:10px}
-.jv-clock{display:flex;flex-direction:column;align-items:flex-end;margin-right:8px;font-family:"Cascadia Mono",Consolas,monospace}
-.jv-clock span{font-size:22px;letter-spacing:.06em}
-.jv-clock small{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.15em}
-.jv-icon{display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--text);cursor:pointer;transition:background .2s,border-color .2s}
-.jv-icon:hover:not(:disabled){background:color-mix(in srgb,var(--acc) 14%,transparent);border-color:var(--acc)}
+.jv-top{position:relative;z-index:2;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:16px 22px}
+.jv-chips{display:flex;gap:6px}
+.jv-chip{padding:5px 11px;border-radius:999px;background:rgba(255,253,248,.7);border:1px solid var(--line);font-size:12px;color:var(--muted);backdrop-filter:blur(8px)}
+.jv-chip-time{color:var(--ink);font-variant-numeric:tabular-nums}
+.jv-top-right{display:flex;justify-content:flex-end;gap:8px}
+.jv-icon{display:grid;place-items:center;width:40px;height:40px;border:1px solid var(--line);border-radius:50%;background:rgba(255,253,248,.75);color:var(--ink);cursor:pointer;transition:background .2s,transform .2s,box-shadow .2s;backdrop-filter:blur(8px)}
+.jv-icon:hover:not(:disabled){background:var(--surface);box-shadow:var(--shadow);transform:translateY(-1px)}
 .jv-icon:disabled{opacity:.4;cursor:default}
-.jv button:focus-visible,.jv input:focus-visible,.jv select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.jv-stage{position:relative;flex:1;min-height:0;display:grid;grid-template-columns:minmax(240px,1fr) auto minmax(240px,1fr);gap:24px;align-items:center;padding:0 24px}
-.jv-panel{align-self:stretch;margin:12px 0;display:flex;flex-direction:column;min-height:0;padding:16px 18px;border:1px solid var(--line);border-radius:14px;background:var(--panel);backdrop-filter:blur(6px);position:relative}
-.jv-panel::before,.jv-panel::after{content:"";position:absolute;width:14px;height:14px;border-color:var(--acc);border-style:solid}
-.jv-panel::before{top:-1px;left:-1px;border-width:2px 0 0 2px;border-top-left-radius:14px}
-.jv-panel::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0;border-bottom-right-radius:14px}
-.jv-panel h2{margin:0 0 12px;font:600 12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
-.jv-log{max-height:calc(100vh - 190px)}
-.jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-line{margin:0;font-size:15px;line-height:1.55}
-.jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
-.jv-ultron b{color:var(--acc)}
-.jv-system{color:#ffb4a8;font-size:13px}
-.jv-hint{margin:0;color:var(--muted);font-size:14px}
-.jv-dots{animation:jv-blink 1s steps(2) infinite}
-.jv-sys{align-self:center;margin:0}
-.jv-sub-h{margin-top:18px!important}
-.jv-sys .jv-hint{grid-column:1/-1;text-align:left;white-space:normal;font-size:13px}
-.jv-sys dl{display:grid;grid-template-columns:auto 1fr;gap:10px 14px;margin:0;font-size:14px}
-.jv-sys dt{color:var(--muted);font:12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
-.jv-sys dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
-.jv-sev{font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;border:1px solid currentColor;white-space:nowrap}
-.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-find{display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:8px;font-size:12px}
-.jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-find-target{color:var(--muted);font:11px/1.4 "Cascadia Mono",Consolas,monospace;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
-.jv-sev-critical{color:#ff3b3b}
-.jv-sev-high{color:#ff6b3d}
-.jv-sev-medium{color:#ffb13d}
-.jv-sev-low{color:#ffe14d}
-.jv-sev-info{color:#8fb9c9}
-.jv-core-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
-.jv-core{position:relative;width:min(56vh,46vw,520px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
-.jv-rings{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);overflow:visible;filter:drop-shadow(0 0 6px color-mix(in srgb,var(--acc) 55%,transparent))}
+.jv button:focus-visible,.jv input:focus-visible,.jv select:focus-visible,.jv a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.jv-stage{position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;width:100%;max-width:760px;margin:0 auto;padding:0 20px}
+.jv-hero{display:flex;flex-direction:column;align-items:center;gap:14px;transition:all .5s cubic-bezier(.2,.8,.2,1)}
+.jv-home .jv-hero{flex:1;justify-content:center;padding-bottom:4vh}
+.jv-core{position:relative;width:min(38vh,62vw,340px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer;transition:width .5s cubic-bezier(.2,.8,.2,1),transform .3s}
+.jv-core:hover{transform:scale(1.02)}
+.jv-core:active{transform:scale(.98)}
+.jv-halo{position:absolute;inset:-18%;border-radius:50%;background:radial-gradient(circle,color-mix(in srgb,var(--acc) 38%,transparent) 0%,transparent 65%);opacity:.55;transition:opacity .4s;animation:jv-breathe 5s ease-in-out infinite}
+.jv-listening .jv-halo,.jv-speaking .jv-halo{opacity:1}
+.jv-disc{position:absolute;inset:7%;border-radius:50%;overflow:hidden;
+  background:radial-gradient(circle at 50% 42%,#3a2410 0%,#1d1209 55%,#120b05 100%);
+  box-shadow:0 20px 50px -12px rgba(80,40,0,.45),0 0 0 1px rgba(255,200,120,.12) inset,0 0 40px -10px color-mix(in srgb,var(--acc) 60%,transparent) inset}
+.jv-canvas{position:absolute;inset:-8%;width:116%;height:116%}
+.jv-rings{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc-ink);overflow:visible;opacity:.45;transition:opacity .4s}
 .jv-rings g{transform-origin:200px 200px;will-change:transform}
-.jv-canvas{position:absolute;inset:0;width:100%;height:100%}
-.jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
-.jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
-.jv-look-humanoid .jv-grid{display:none}
-.jv-look-humanoid .jv-core{display:none}
-.jv-look-humanoid .jv-stage{grid-template-columns:minmax(220px,300px) 1fr minmax(220px,300px)}
-.jv-look-humanoid .jv-core-wrap{align-self:end;margin-bottom:6px}
-.jv-look-humanoid .jv-log{align-self:start}
-.jv-look-humanoid{background:#030102;--panel:rgba(10,2,3,.28)}
-.jv-top,.jv-stage,.jv-bar{z-index:1}
-.jv-fold{display:flex;justify-content:space-between;align-items:center;width:100%;padding:0;border:0;background:none;color:var(--acc);cursor:pointer;font:inherit}
-.jv-fold h2{margin:0!important}
-.jv-panel .jv-fold + *{margin-top:12px}
-.jv-folded{align-self:start!important;padding:10px 14px}
-.r1{animation:jv-rot 120s linear infinite}
-.r2{animation:jv-rot 40s linear infinite reverse}
-.r3{animation:jv-rot 70s linear infinite}
-.r4{animation:jv-rot 22s linear infinite reverse}
-.r5{animation:jv-rot 30s linear infinite}
-.jv-spin{opacity:0;transition:opacity .3s}
-.jv-thinking .jv-spin{opacity:1;animation:jv-rot 1.1s linear infinite}
-.jv-thinking .r2,.jv-thinking .r4{animation-duration:6s}
-.jv-idle .jv-rings{opacity:.12}
-.jv-rings{transition:opacity .4s;opacity:.22}
-.jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
-.jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
-.jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
-.jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}
-.jv-bar{position:relative;display:flex;gap:10px;align-items:center;width:min(760px,calc(100% - 32px));margin:0 auto 22px;padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(6px)}
-.jv-bar input{flex:1;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:16px/1 inherit}
-.jv-bar input::placeholder{color:var(--muted)}
+.jv-listening .jv-rings,.jv-thinking .jv-rings,.jv-speaking .jv-rings{opacity:.85}
+.r1{animation:jv-rot 90s linear infinite}
+.r2{animation:jv-rot 50s linear infinite reverse}
+.jv-spin{opacity:0;transition:opacity .3s;stroke:var(--acc)}
+.jv-thinking .jv-spin{opacity:1;animation:jv-rot 1.2s linear infinite}
+.jv-status{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;background:var(--surface);box-shadow:var(--shadow);font-size:13px;font-weight:600;color:var(--acc-ink)}
+.jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc)}
+.jv-idle .jv-dot{background:#c9b8a3}
+.jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.1s ease-in-out infinite}
+.jv-live{min-height:1.5em;max-width:min(560px,85vw);margin:0;text-align:center;font:italic 18px/1.4 var(--serif);color:var(--muted)}
+.jv-welcome{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;animation:jv-rise .6s ease-out both}
+.jv-welcome h1{margin:0;font:500 clamp(30px,4.6vw,44px)/1.1 var(--serif);letter-spacing:-.02em}
+.jv-welcome p{margin:0;color:var(--muted);font-size:16px}
+.jv-welcome b{color:var(--acc-ink)}
+.jv-suggest{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px;max-width:620px}
+.jv-suggest button{padding:9px 15px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;font-size:14px;cursor:pointer;box-shadow:0 1px 2px rgba(60,35,10,.05);transition:all .2s}
+.jv-suggest button:hover{border-color:var(--acc);background:var(--acc-soft);transform:translateY(-1px)}
+/* once we talk: the sun shrinks to the top, the conversation takes the room */
+.jv-chat .jv-hero{flex-direction:row;gap:16px;width:100%;padding:4px 0 12px;border-bottom:1px solid var(--line)}
+.jv-chat .jv-core{width:84px;flex:none}
+.jv-chat .jv-halo{inset:-30%}
+.jv-chat .jv-live{text-align:left;font-size:16px;flex:1}
+.jv-thread{flex:1;min-height:0;width:100%;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:20px 2px 24px;scrollbar-width:thin;scrollbar-color:var(--line) transparent;
+  mask-image:linear-gradient(transparent 0,#000 18px,#000 calc(100% - 18px),transparent 100%)}
+.jv-msg{display:flex;flex-direction:column;gap:3px;max-width:82%;animation:jv-rise .3s ease-out both}
+.jv-msg p{margin:0;padding:11px 16px;border-radius:20px;font-size:16px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.jv-who{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:0 8px}
+.jv-user{align-self:flex-end;align-items:flex-end}
+.jv-user p{background:var(--acc-soft);border:1px solid color-mix(in srgb,var(--acc) 28%,transparent);border-bottom-right-radius:6px}
+.jv-ultron{align-self:flex-start}
+.jv-ultron p{background:var(--surface);box-shadow:var(--shadow);border-bottom-left-radius:6px}
+.jv-ultron .jv-who{color:var(--acc-ink)}
+.jv-dots{letter-spacing:.2em;color:var(--muted);animation:jv-blink 1s ease-in-out infinite}
+.jv-hint{margin:0;color:var(--muted);font-size:14px}
+.jv-card{width:100%;margin:0 0 12px;padding:14px 16px;border-radius:18px;background:var(--surface);box-shadow:var(--shadow)}
+.jv-card h2{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--acc-ink)}
+.jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
+.jv-sev{font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;background:color-mix(in srgb,currentColor 12%,transparent);white-space:nowrap}
+.jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:160px;overflow-y:auto}
+.jv-find{display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:8px;font-size:13px}
+.jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-find-target{color:var(--muted);font-size:12px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor}
+.jv-sev-critical{color:#d92d20}
+.jv-sev-high{color:#e8590c}
+.jv-sev-medium{color:#c77700}
+.jv-sev-low{color:#a68a00}
+.jv-sev-info{color:#4b7f95}
+.jv-bar{position:relative;z-index:2;display:flex;gap:8px;align-items:center;width:min(720px,calc(100% - 32px));margin:0 auto 22px;padding:7px;border-radius:999px;background:var(--surface);box-shadow:0 2px 4px rgba(60,35,10,.05),0 14px 40px rgba(60,35,10,.12);border:1px solid var(--line);transition:box-shadow .2s,border-color .2s}
+.jv-bar:focus-within{border-color:color-mix(in srgb,var(--acc) 60%,transparent)}
+.jv-bar input{flex:1;min-width:0;height:44px;padding:0 6px;border:0;background:transparent;color:var(--ink);font:16px/1 inherit}
+.jv-bar input::placeholder{color:#b3a28f}
 .jv-bar input:focus-visible{outline:none}
-.jv-bar:focus-within{border-color:var(--acc)}
-.jv-mic{display:grid;place-items:center;width:48px;height:48px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer;transition:all .2s}
-.jv-mic.on{background:var(--acc);color:#001018;border-color:var(--acc);box-shadow:0 0 18px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
-.jv-drawer{width:min(380px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:20px 22px;background:#061118;border-left:1px solid var(--line);animation:jv-slide .25s ease-out}
+.jv-mic,.jv-send{display:grid;place-items:center;flex:none;width:46px;height:46px;border-radius:50%;border:0;cursor:pointer;transition:all .2s}
+.jv-mic{background:var(--acc);color:#2a1605;box-shadow:0 4px 14px color-mix(in srgb,var(--acc) 45%,transparent)}
+.jv-mic:hover{transform:scale(1.05)}
+.jv-mic.on{animation:jv-pulse 1.6s ease-out infinite}
+.jv-send{background:transparent;color:var(--acc-ink)}
+.jv-send:disabled{color:#cdbfae;cursor:default}
+.jv-send:hover:not(:disabled){background:var(--acc-soft)}
+/* drawers and dialogs: light sheets */
+.jv-scrim{position:fixed;inset:0;background:rgba(40,25,10,.22);backdrop-filter:blur(3px);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
+.jv-drawer{width:min(400px,calc(100% - 24px));height:calc(100% - 24px);margin:12px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;padding:20px 22px;border-radius:24px;background:var(--surface);box-shadow:0 30px 80px rgba(40,25,10,.25);animation:jv-slide .28s cubic-bezier(.2,.8,.2,1)}
 .jv-drawer-head{display:flex;justify-content:space-between;align-items:center}
-.jv-actions{width:min(520px,100%)}
-.jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.jv-drawer h2{margin:0;font:500 24px/1.1 var(--serif);color:var(--ink)}
+.jv-actions{width:min(520px,calc(100% - 24px))}
+.jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.jv-actions li{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:14px;background:var(--bg);font-size:13px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
 .jv-actions li div{display:flex;justify-content:space-between;gap:8px}
-.jv-actions b{color:var(--acc);font-weight:600}
+.jv-actions b{color:var(--acc-ink);font-weight:600}
 .jv-actions time{font-size:12px}
-.jv-actions code{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--text,#cfe)}
-.jv-drawer h2{margin:0;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
-.jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
+.jv-actions code{font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--ink)}
+.jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:7px;margin:0;padding:0;border:0;font-size:13px;font-weight:500;color:var(--muted)}
 .jv-drawer legend{margin-bottom:8px}
-.jv-drawer output{float:right;color:var(--text)}
-.jv-drawer select,.jv-drawer label>input:not([type]){height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:#0a1a22;color:var(--text);font-size:15px}
-.jv-drawer input[type=range]{accent-color:var(--acc);height:28px}
-.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:44px;color:var(--text)!important}
-.jv-check input{width:20px;height:20px;accent-color:var(--acc)}
-.jv-swatches{display:flex;gap:12px}
-.jv-swatches button{width:44px;height:44px;border-radius:50%;border:2px solid transparent;background:var(--sw);cursor:pointer;box-shadow:0 0 12px color-mix(in srgb,var(--sw) 50%,transparent)}
-.jv-swatches button.on{border-color:#fff}
-.jv-reset{height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
-.jv-reset:hover{color:var(--text);border-color:var(--acc)}
-.jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(0,0,0,.6)}
-.jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--text)}
-.jv-tour h2{margin:0;font:600 15px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.25em;text-transform:uppercase;color:var(--acc)}
+.jv-drawer output{float:right;color:var(--ink)}
+.jv-drawer select,.jv-drawer label>input:not([type]),.jv-drawer label>input[type=password]{height:42px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font-size:15px}
+.jv-drawer input[type=range]{accent-color:var(--acc);height:26px}
+.jv-drawer .jv-credit{color:var(--acc-ink)}
+.jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:40px;color:var(--ink)!important;font-weight:400!important;font-size:14px!important}
+.jv-check input{width:20px;height:20px;flex:none;accent-color:var(--acc)}
+.jv-swatches{display:flex;flex-wrap:wrap;gap:10px}
+.jv-swatches button{width:36px;height:36px;border-radius:50%;border:3px solid var(--surface);background:var(--sw);cursor:pointer;box-shadow:0 0 0 1px var(--line)}
+.jv-swatches button.on{box-shadow:0 0 0 2px var(--ink)}
+.jv-reset{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:0 16px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:inherit;font-size:14px;cursor:pointer;transition:all .2s}
+.jv-reset:hover{border-color:var(--acc);background:var(--acc-soft)}
+.jv-tour-scrim{justify-content:center;align-items:center;z-index:20}
+.jv-tour{position:relative;display:flex;flex-direction:column;width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:28px 30px;border-radius:28px;background:var(--surface);box-shadow:0 30px 80px rgba(40,25,10,.25);font-size:15px;line-height:1.55;color:var(--ink);animation:jv-rise .3s ease-out}
+.jv-tour h2{margin:0;font:500 30px/1.15 var(--serif);letter-spacing:-.01em;color:var(--ink)}
 .jv-tour p,.jv-tour ul{margin:0;color:var(--muted)}
 .jv-tour ul{padding-left:20px;display:flex;flex-direction:column;gap:6px}
-.jv-tour b{color:var(--text)}
-.jv-tour kbd{padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:12px "Cascadia Mono",Consolas,monospace}
+.jv-tour b{color:var(--ink)}
+.jv-tour kbd{padding:1px 7px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;font:12px ui-monospace,Menlo,monospace;background:var(--bg)}
 .jv-tour-dots{display:flex;gap:6px}
-.jv-tour-dots span{width:24px;height:4px;border-radius:2px;background:var(--line)}
-.jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 50%,transparent)}
-.jv-tour-dots .on{background:var(--acc)}
-.jv-tour-count{color:var(--muted);font-size:12px;letter-spacing:.08em}
-.jv-tour-foot{display:flex;gap:10px;margin-top:8px}
+.jv-tour-dots span{width:22px;height:5px;border-radius:3px;background:var(--line)}
+.jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 45%,transparent)}
+.jv-tour-dots .on{background:var(--acc);width:34px}
+.jv-tour-count{color:var(--muted);font-size:12px}
+.jv-tour-foot{display:flex;gap:10px;margin-top:10px}
 .jv-tour-foot span{flex:1}
-.jv-tour .jv-reset{padding:0 18px}
-.jv-go{border-color:var(--acc)!important;color:var(--text)!important;background:color-mix(in srgb,var(--acc) 18%,transparent)!important}
+.jv-go{border-color:transparent!important;color:#2a1605!important;background:var(--acc)!important;font-weight:600!important}
+.jv-go:hover{filter:brightness(1.05)}
 .jv-go:disabled{opacity:.4;cursor:default}
-.jv-skills{margin:0;display:flex;flex-direction:column;gap:8px}
-.jv-skills div{display:grid;grid-template-columns:130px 1fr;gap:12px}
-.jv-skills dt{color:var(--acc);font:600 12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
+.jv-skills{margin:0;display:flex;flex-direction:column;gap:10px}
+.jv-skills div{display:grid;grid-template-columns:120px 1fr;gap:12px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.jv-skills dt{color:var(--acc-ink);font-weight:600;font-size:13px}
 .jv-skills dd{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
-.jv-skills small{display:block;color:var(--text);font-size:13px}
+.jv-skills small{display:block;margin-top:2px;color:var(--ink);font:italic 14px/1.4 var(--serif)}
 .jv-voice{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.jv-voice li{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.jv-voice li{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:16px;background:var(--bg)}
 .jv-voice li.next{border-color:color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-voice li.rec{border-color:var(--acc);box-shadow:0 0 16px color-mix(in srgb,var(--acc) 35%,transparent)}
-.jv-voice li.ok .jv-icon{color:#4ade80}
-.jv-voice-line{flex:1;min-width:0;color:var(--text)}
-.jv-voice-rec{width:100%;color:var(--acc);animation:jv-blink 1s infinite}
-.jv-voice-actions{display:flex;gap:10px}
-.jv-voice-status{min-height:1.5em;color:var(--text)!important}
+.jv-voice li.rec{border-color:var(--acc);box-shadow:0 0 0 4px var(--acc-soft)}
+.jv-voice li.ok .jv-icon{color:#2f9e44}
+.jv-voice-line{flex:1;min-width:0;color:var(--ink);font:italic 16px/1.4 var(--serif)}
+.jv-voice-rec{width:100%;color:var(--acc-ink);animation:jv-blink 1s infinite}
+.jv-voice-actions{display:flex;flex-wrap:wrap;gap:10px}
+.jv-voice-status{min-height:1.5em;color:var(--ink)!important}
+.jv-orb-soleil .jv-disc{inset:0;background:none;box-shadow:none;overflow:visible}
+.jv-orb-soleil .jv-canvas{inset:0;width:100%;height:100%}
+.jv-orb-soleil .jv-rings,.jv-orb-soleil .jv-halo{display:none}
+.jv-orb-soleil .jv-core{width:min(54vh,84vw,520px)}
+.jv-orb-soleil.jv-home .jv-hero{gap:6px}
+.jv-orb-soleil.jv-home .jv-core{margin:-3vh 0 -4vh}
+.jv-orb-soleil.jv-chat .jv-core{width:120px;margin:-14px 0}
+.jv-nuit{--bg:#0d0a07;--surface:#1a140d;--ink:#f6ecdc;--muted:#a8957c;--line:rgba(255,225,180,.1);
+  --acc-ink:var(--acc);--acc-soft:color-mix(in srgb,var(--acc) 14%,#1a140d);--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 28px rgba(0,0,0,.35)}
+.jv-nuit .jv-paper{background:
+    radial-gradient(55vmax 40vmax at 50% 32%,color-mix(in srgb,var(--acc) 16%,transparent),transparent 70%),
+    repeating-radial-gradient(circle at 50% 32%,transparent 0 46px,rgba(255,200,130,.025) 46px 47px)}
+.jv-nuit .jv-chip,.jv-nuit .jv-icon{background:rgba(26,20,13,.7)}
+.jv-nuit .jv-bar input::placeholder{color:#7d6c58}
+.jv-nuit .jv-send:disabled{color:#5c4d3c}
+.jv-nuit .jv-scrim{background:rgba(0,0,0,.45)}
+.jv-nuit .jv-idle .jv-dot,.jv-nuit.jv-idle .jv-dot{background:#6d5d4a}
+.jv-mcp{width:min(480px,calc(100% - 24px))}
+.jv-mcp-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.jv-mcp-item{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border-radius:16px;background:var(--bg);border:1px solid var(--line)}
+.jv-mcp-row{display:flex;align-items:center;gap:10px}
+.jv-mcp-row b{flex:1;font-size:15px}
+.jv-mcp-del{width:34px;height:34px}
+.jv-mcp-dot{width:9px;height:9px;border-radius:50%;background:#b9a892}
+.jv-mcp-ok .jv-mcp-dot{background:#2f9e44;box-shadow:0 0 0 3px rgba(47,158,68,.18)}
+.jv-mcp-err .jv-mcp-dot{background:#d9480f;box-shadow:0 0 0 3px rgba(217,72,15,.18)}
+.jv-mcp-what{font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}
+.jv-mcp-state{font-size:13px;color:var(--ink)}
+.jv-mcp-err .jv-mcp-state{color:#d9480f}
+.jv-mcp-busy{margin:0;color:var(--acc-ink);font-weight:600;animation:jv-blink 1.2s ease-in-out infinite}
+.jv-mcp-error{margin:0;padding:10px 12px;border-radius:12px;background:rgba(217,72,15,.1);color:#c2410c;font-size:14px}
+.jv-mcp-form{gap:12px!important}
+.jv-drawer textarea{padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:13px/1.45 ui-monospace,Menlo,monospace;resize:vertical}
+.jv-mcp-foot{font-size:12.5px}
+.jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
+.jv-humanoid iframe{width:100%;height:100%;border:0;display:block}
+.jv-look-humanoid{background:#120b05;--ink:#fff3e0;--muted:#c9ab84;--surface:#21160c;--bg:#170f07;--line:rgba(255,220,170,.12);--acc-soft:color-mix(in srgb,var(--acc) 18%,#21160c);--acc-ink:var(--acc)}
+.jv-look-humanoid .jv-paper,.jv-look-humanoid .jv-core{display:none}
+.jv-look-humanoid .jv-home .jv-hero{justify-content:flex-end}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @keyframes jv-rot{to{transform:rotate(360deg)}}
 @keyframes jv-blink{50%{opacity:.35}}
 @keyframes jv-fade{from{opacity:0}}
-@keyframes jv-slide{from{transform:translateX(30px);opacity:0}}
-@media (max-width:1023px){
-  .jv-stage{grid-template-columns:1fr;grid-template-rows:auto 1fr;padding:0 16px;gap:8px}
-  .jv-sys{display:none}
-  .jv-log{order:2;max-height:28vh;margin:0}
-  .jv-core{width:min(70vw,46vh)}
-  .jv-clock{display:none}
+@keyframes jv-slide{from{transform:translateX(40px);opacity:0}}
+@keyframes jv-rise{from{transform:translateY(10px);opacity:0}}
+@keyframes jv-breathe{50%{transform:scale(1.06)}}
+@keyframes jv-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--acc) 55%,transparent)}100%{box-shadow:0 0 0 16px transparent}}
+@media (max-width:720px){
+  .jv-top{grid-template-columns:1fr auto;padding:12px 14px}
+  .jv-chips{display:none}
+  .jv-msg{max-width:92%}
+  .jv-skills div{grid-template-columns:1fr;gap:2px}
 }
 @media (prefers-reduced-motion:reduce){
-  .jv-rings g,.jv-dots,.jv-dot{animation:none!important}
-  .jv-scrim,.jv-drawer{animation:none}
+  .jv-rings g,.jv-dots,.jv-dot,.jv-halo,.jv-mic.on{animation:none!important}
+  .jv-scrim,.jv-drawer,.jv-msg,.jv-welcome,.jv-tour{animation:none}
 }
 `;

@@ -1,16 +1,22 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fr">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#070b11" />
-  <meta name="description" content="Ultron — on-device AI assistant" />
+  <meta name="description" content="Griot — assistant vocal personnel" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="icon" href="/favicon.ico" />
-  <title>Ultron</title>
+  <title>Griot</title>
 </head>
 <body>
   <div id="root"></div>
+  <script>
+    // OpenGriot: keep page errors so Griot's Mac window can write them to its log.
+    window.__griotErrors = [];
+    addEventListener('error', function (e) { window.__griotErrors.push(String(e.message) + ' @ ' + e.filename + ':' + e.lineno); });
+    addEventListener('unhandledrejection', function (e) { window.__griotErrors.push('promise: ' + String(e.reason && (e.reason.stack || e.reason))); });
+  </script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>
