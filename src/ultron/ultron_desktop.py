@@ -263,6 +263,23 @@ def _venv_bin(name: str) -> Path:
     return ROOT / ".venv" / "bin" / name
 
 
+QUIT_FLAG = HOME_DIR / "griot-quit"  # "Quitter Griot" was chosen: don't restart
+
+
+def _stop_bundled_ollama() -> None:
+    """The Ollama that OpenGriot.app started (never a user's own Ollama)."""
+    import psutil
+
+    for p in psutil.process_iter(["cmdline"]):
+        try:
+            if "OpenGriot.app/Contents/Resources/ollama/" in " ".join(
+                p.info["cmdline"] or []
+            ):
+                p.terminate()
+        except psutil.Error:
+            pass
+
+
 def stop_services() -> None:
     import psutil
 
@@ -1164,9 +1181,19 @@ class UltronApp:
         save_settings(self.s)
 
     def quit(self, icon, _item) -> None:
+        # OpenGriot: on a Mac, tearing down the menu bar icon crashed (SIGSEGV), and
+        # the watchdog took the crash for a failure and started Griot again. Leave
+        # a note for the watchdog, stop everything Griot started, then exit at once.
+        QUIT_FLAG.write_text(str(time.time()), encoding="utf-8")
         self.mouth.stop()
+        if _WINDOW is not None and _WINDOW.poll() is None:
+            _WINDOW.terminate()
         stop_services()
+        if PACKAGED:
+            _stop_bundled_ollama()
         self.done = True
+        if MAC:
+            os._exit(0)
         icon.stop()
 
     def _boot(self) -> None:
@@ -1204,11 +1231,13 @@ def watchdog() -> None:
     """
     args = [a for a in sys.argv[1:] if a != "--child"]
     crashes: list[float] = []
+    QUIT_FLAG.unlink(missing_ok=True)
     while True:
         rc = subprocess.call(
             [sys.executable, "-m", "ultron.ultron_desktop", "--child", *args]
         )
-        if rc == 0:
+        if rc == 0 or QUIT_FLAG.exists():  # quit from the menu, even if it crashed
+            QUIT_FLAG.unlink(missing_ok=True)
             return
         now = time.time()
         crashes = [t for t in crashes if now - t < 300] + [now]
